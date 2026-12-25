@@ -16,7 +16,20 @@ let loadPromise: Promise<FFmpeg> | null = null;
 const CDN = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm';
 
 function isElectron(): boolean {
-  return typeof window !== 'undefined' && !!(window as any).electronAPI;
+  return typeof window !== 'undefined' && !!window.electronAPI;
+}
+
+async function resolveBaseUrl(): Promise<string> {
+  if (isElectron()) {
+    const localBase = `${window.location.origin}/ffmpeg`;
+    try {
+      const probe = await fetch(`${localBase}/ffmpeg-core.js`, { method: 'HEAD' });
+      if (probe.ok) return localBase;
+    } catch {
+      // Fall back to CDN (e.g. Electron dev mode without local WASM copy)
+    }
+  }
+  return CDN;
 }
 
 export async function getFFmpeg(): Promise<FFmpeg> {
@@ -25,12 +38,7 @@ export async function getFFmpeg(): Promise<FFmpeg> {
 
   loadPromise = (async () => {
     const ffmpeg = new FFmpeg();
-
-    // In Electron the page is served from http://127.0.0.1:<port>, so
-    // FFmpeg WASM files at /ffmpeg/* are same-origin — blob URLs work.
-    const base = isElectron()
-      ? `${window.location.origin}/ffmpeg`
-      : CDN;
+    const base = await resolveBaseUrl();
 
     await ffmpeg.load({
       coreURL: await toBlobURL(`${base}/ffmpeg-core.js`, 'text/javascript'),
@@ -39,7 +47,10 @@ export async function getFFmpeg(): Promise<FFmpeg> {
 
     instance = ffmpeg;
     return ffmpeg;
-  })();
+  })().catch((err) => {
+    loadPromise = null;
+    throw err;
+  });
 
   return loadPromise;
 }

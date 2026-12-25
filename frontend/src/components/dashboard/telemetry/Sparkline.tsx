@@ -23,7 +23,12 @@ export function Sparkline({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
-  const [hover, setHover] = useState<{ xPx: number; pct: number; value: number } | null>(null);
+  const [hover, setHover] = useState<{
+    xPx: number;
+    pct: number;
+    value: number;
+    alignRight: boolean;
+  } | null>(null);
 
   const indexFromEvent = useCallback(
     (e: React.MouseEvent) => {
@@ -44,10 +49,12 @@ export function Sparkline({
       const idx = indexFromEvent(e);
       if (idx === null) return;
       const rect = container.getBoundingClientRect();
+      const xPx = e.clientX - rect.left;
       setHover({
-        xPx: e.clientX - rect.left,
+        xPx,
         pct: (idx / (data.length - 1)) * 100,
         value: data[idx],
+        alignRight: xPx > rect.width * 0.7,
       });
     },
     [data, indexFromEvent],
@@ -144,7 +151,7 @@ export function Sparkline({
           style={{
             left: hover.xPx,
             top: 0,
-            transform: hover.xPx > (containerRef.current?.getBoundingClientRect().width ?? 200) * 0.7
+            transform: hover.alignRight
               ? 'translate(-110%, 0)'
               : 'translate(10%, 0)',
           }}

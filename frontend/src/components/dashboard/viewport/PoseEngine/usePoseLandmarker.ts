@@ -1,11 +1,7 @@
 import { useRef, useState, useCallback, useEffect } from 'react';
 
-interface ImportMetaEnv {
-  VITE_POSE_BACKEND_URL?: string;
-}
 const BACKEND_URL =
-  (import.meta as unknown as { env: ImportMetaEnv }).env
-    ?.VITE_POSE_BACKEND_URL ?? 'http://localhost:8000';
+  import.meta.env.VITE_POSE_BACKEND_URL ?? 'http://localhost:8000';
 
 // 2D keypoint — pixel coords in inference frame
 export interface Keypoint {
@@ -34,7 +30,7 @@ interface UsePoseLandmarkerReturn {
   poseFps: number;
   backendReachable: boolean;
   getKeypoints: (frame: number) => Keypoint[];
-  analyseVideo: (videoSrc: string) => Promise<void>;
+  analyseVideo: (videoSrc: string, filename?: string) => Promise<void>;
   reset: () => void;
 }
 
@@ -72,6 +68,7 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
   }, []);
 
   const map2dRef = useRef<Map<number, Keypoint[]>>(new Map());
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const getKeypoints = useCallback((frame: number): Keypoint[] => {
     const clamped = Math.max(0, Math.min(frame, map2dRef.current.size - 1));
@@ -79,6 +76,8 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
   }, []);
 
   const reset = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     map2dRef.current.clear();
     setStatus('idle');
     setProgress(null);
@@ -89,17 +88,28 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
   }, []);
 
   const analyseVideo = useCallback(
-    async (videoSrc: string) => {
+    async (videoSrc: string, filename?: string) => {
       reset();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
       setStatus('loading');
       try {
-        const blob = await fetch(videoSrc).then((r) => r.blob());
+        const blob = await fetch(videoSrc, { signal: controller.signal }).then(
+          (r) => r.blob(),
+        );
+        if (controller.signal.aborted) return;
+
         const form = new FormData();
-        form.append('file', blob, 'video');
+        const safeName =
+          filename && /\.[a-zA-Z0-9]+$/.test(filename)
+            ? filename
+            : `${filename || 'video'}.mp4`;
+        form.append('file', blob, safeName);
 
         const res = await fetch(`${BACKEND_URL}/infer/video`, {
           method: 'POST',
           body: form,
+          signal: controller.signal,
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         if (!res.body) throw new Error('No response body');
@@ -109,6 +119,10 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
         let buffer = '';
 
         while (true) {
+          if (controller.signal.aborted) {
+            await reader.cancel().catch(() => {});
+            return;
+          }
           const { done, value } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
@@ -118,6 +132,7 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
           for (const line of lines) {
             if (!line.startsWith('data: ')) continue;
             const msg = JSON.parse(line.slice(6));
+            if (controller.signal.aborted) return;
 
             if (msg.type === 'progress') {
               setProgress({
@@ -156,9 +171,19 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
           }
         }
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
         console.error('[RTMPose]', err);
         setStatus('error');
         setProgress(null);
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
       }
     },
     [reset],

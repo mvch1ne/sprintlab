@@ -1,25 +1,22 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { HelpCircle, Search } from 'lucide-react';
 import { ThemeToggle } from './primitives/themeToggle';
 import { AppLogo } from './primitives/appLogo';
 import { HelpModal } from './HelpModal';
 import { isHelpDismissed, dismissHelp, undismissHelp } from './helpModalStore';
+import { useCommands } from '../dashboard/CommandContext';
 
 const Header = () => {
-  const [helpOpen, setHelpOpen] = useState(false);
+  const cmds = useCommands();
+  const [helpOpen, setHelpOpen] = useState(() => !isHelpDismissed());
   // showOnStartup = true means the modal WILL appear next time (i.e. not dismissed)
-  const [showOnStartup, setShowOnStartup] = useState(!isHelpDismissed());
+  const [showOnStartup, setShowOnStartup] = useState(() => !isHelpDismissed());
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     if (!window.electronAPI) return;
-    window.electronAPI.onFullscreenChange(setIsFullscreen);
+    return window.electronAPI.onFullscreenChange(setIsFullscreen);
   }, []);
-
-  // Auto-open on first visit (when not previously dismissed)
-  useEffect(() => {
-    if (!isHelpDismissed()) setHelpOpen(true);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleToggleShowOnStartup = (checked: boolean) => {
     setShowOnStartup(checked);
@@ -37,7 +34,7 @@ const Header = () => {
       <div className="ml-auto flex items-center gap-3">
         {/* Command palette trigger */}
         <button
-          onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))}
+          onClick={() => cmds.execute('toggle-palette')}
           className="flex items-center gap-1.5 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 transition-colors cursor-pointer"
           title="Command palette"
         >

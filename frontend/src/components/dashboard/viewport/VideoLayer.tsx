@@ -197,20 +197,30 @@ export const VideoLayer = ({
       rafRef.current = requestAnimationFrame(tick);
     };
 
+    const startPlayback = () => {
+      if (!isPlayingRef.current) return;
+      video.playbackRate = playbackRateRef.current;
+      video.play().catch((err) => {
+        console.warn('[VideoLayer] play failed:', err);
+      });
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
     const targetTime = currentFrameRef.current / fpsRef.current;
-    video.currentTime = targetTime;
-    video.addEventListener(
-      'seeked',
-      () => {
-        if (!isPlayingRef.current) return;
-        video.playbackRate = playbackRateRef.current;
-        video.play().catch(() => {});
-        rafRef.current = requestAnimationFrame(tick);
-      },
-      { once: true },
-    );
+    let onPlaySeeked: (() => void) | null = null;
+    if (Math.abs(video.currentTime - targetTime) < 1e-3) {
+      startPlayback();
+    } else {
+      onPlaySeeked = () => {
+        onPlaySeeked = null;
+        startPlayback();
+      };
+      video.addEventListener('seeked', onPlaySeeked, { once: true });
+      video.currentTime = targetTime;
+    }
 
     return () => {
+      if (onPlaySeeked) video.removeEventListener('seeked', onPlaySeeked);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       video.pause();
     };

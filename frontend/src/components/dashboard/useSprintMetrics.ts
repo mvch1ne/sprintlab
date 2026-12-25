@@ -29,9 +29,9 @@ export interface GroundContactEvent {
   liftFrame: number; // first frame foot leaves ground
   contactTime: number; // seconds
   flightTimeBefore: number; // seconds airborne before this contact
-  contactSite: { x: number; y: number }; // heel pixel coords at touchdown
+  contactSite: { x: number; y: number }; // heel/toe pixel coords at touchdown
   comAtContact: { x: number; y: number }; // hip-midpoint at touchdown
-  comDistance: number; // signed horizontal offset: foot X − CoM X in metres (+ = ahead of CoM, − = behind)
+  comDistance: number | null; // signed horizontal offset: foot X − CoM X in metres (+ = ahead of CoM, − = behind); null when uncalibrated or CoM missing
   stepLength: number | null; // step length: to previous contact of either foot (m)
   stepFrequency: number | null; // Hz — 1 / step cycle time
 }
@@ -74,7 +74,7 @@ export interface SprintMetrics {
   leftShin: JointTimeSeries; // shin inclination from horizontal (0°=horizontal, 90°=vertical shin)
   rightShin: JointTimeSeries;
   // ── CoM trajectory ─────────────────────────────────────────────────────────
-  com: { frame: number; x: number; y: number }[];
+  com: { frame: number; x: number | null; y: number | null }[];
   comSeries: CoMSeries;
 }
 
@@ -91,7 +91,7 @@ function pt(keypoints: Keypoint[], idx: number): P2 | null {
 // Re-export for consumers that import from here
 export { angleDeg, segAngleDeg, segInclineDeg, smooth, derivative, buildSeries };
 
-type ScaleOps = {
+export type ScaleOps = {
   /** Convert a horizontal inference-frame pixel distance → metres (absolute). */
   h: (dx: number) => number;
   /** Convert a signed horizontal pixel offset → metres (preserves sign). */
@@ -99,6 +99,46 @@ type ScaleOps = {
   /** Convert a 2-D inference-frame pixel displacement → metres. */
   xy: (dx: number, dy: number) => number;
 } | null;
+
+/**
+ * Sort ground contacts chronologically and recompute stepLength, stepFrequency,
+ * contactTime, and flightTimeBefore against the immediately preceding contact
+ * of EITHER foot (or `startLineX` for the first step).
+ */
+export function recomputeStepMetrics(
+  events: GroundContactEvent[],
+  fps: number,
+  scaleOps: ScaleOps,
+  startLineX: number | null = null,
+): GroundContactEvent[] {
+  const sorted = [...events].sort((a, b) => a.contactFrame - b.contactFrame);
+  return sorted.map((c, i) => {
+    const contactTime = (c.liftFrame - c.contactFrame) / fps;
+    if (i === 0) {
+      const firstStepLength =
+        startLineX !== null && scaleOps
+          ? scaleOps.h(Math.abs(c.contactSite.x - startLineX))
+          : null;
+      return {
+        ...c,
+        contactTime,
+        stepLength: firstStepLength,
+        stepFrequency: null,
+        flightTimeBefore: 0,
+      };
+    }
+    const prev = sorted[i - 1];
+    const dx = Math.abs(c.contactSite.x - prev.contactSite.x);
+    const dt = (c.contactFrame - prev.contactFrame) / fps;
+    return {
+      ...c,
+      contactTime,
+      stepLength: scaleOps ? scaleOps.h(dx) : null,
+      stepFrequency: dt > 0 ? 1 / dt : null,
+      flightTimeBefore: Math.max(0, (c.contactFrame - prev.liftFrame) / fps),
+    };
+  });
+}
 
 /** Detect ground contact windows for one foot.
  *  Strategy: use whichever of toe/heel is closest to ground (largest Y in screen space).
@@ -159,14 +199,22 @@ export function detectContacts(
         const t = toePts[start];
         const site = h && t ? (h.y > t.y ? h : t) : (h ?? t);
         const com = comPts[start];
-        // Only report CoM distance when calibrated.
-        const comDist =
+        // Only report CoM distance when calibrated and CoM is detected.
+        const comDist: number | null =
           site && com && scaleOps
             ? scaleOps.hSigned((site.x - com.x) * (flipH ? -1 : 1))
-            : 0;
+            : null;
 
-        // Step: distance to the previous contact of EITHER foot (foot-to-next-foot)
-        const prevEvt = [...prev, ...events].at(-1) ?? null;
+        // Step: distance to the chronologically preceding contact of EITHER foot
+        let prevEvt: GroundContactEvent | null = null;
+        for (const candidate of [...prev, ...events]) {
+          if (
+            candidate.contactFrame < start &&
+            (!prevEvt || candidate.contactFrame > prevEvt.contactFrame)
+          ) {
+            prevEvt = candidate;
+          }
+        }
         let stepLength: number | null = null;
         let stepFrequency: number | null = null;
         if (prevEvt && site) {
@@ -242,6 +290,8 @@ export function useSprintMetrics(
     const lHeel = col(19);
     const rToe = col(20);
     const rHeel = col(22);
+    const lHandMcp = col(100); // L Middle MCP (Wholebody3d)
+    const rHandMcp = col(121); // R Middle MCP (Wholebody3d)
 
     // CoM ≈ hip midpoint
     const com: (P2 | null)[] = lHip.map((l, i) => {
@@ -273,10 +323,8 @@ export function useSprintMetrics(
 
     // ── Ground contacts ─────────────────────────────────────────────────────
     const leftC = detectContacts(lHeel, lToe, fps, 'left', com, [], scaleOps, flipH);
-    const rightC = detectContacts(rHeel, rToe, fps, 'right', com, leftC, scaleOps, flipH);
-    const contacts = [...leftC, ...rightC].sort(
-      (a, b) => a.contactFrame - b.contactFrame,
-    );
+    const rightC = detectContacts(rHeel, rToe, fps, 'right', com, [], scaleOps, flipH);
+    const contacts = recomputeStepMetrics([...leftC, ...rightC], fps, scaleOps);
 
     const contactTimes = contacts.map((e) => e.contactTime);
     const flightTimes = contacts
@@ -326,7 +374,7 @@ export function useSprintMetrics(
       avgStepLength: stepLengths.length ? avg(stepLengths) : null,
       avgStepFreq: stepFreqs.length ? avg(stepFreqs) : null,
       avgComDistance: (() => {
-        const ds = contacts.filter((e) => e.comDistance !== 0).map((e) => e.comDistance);
+        const ds = contacts.flatMap((e) => (e.comDistance !== null ? [e.comDistance] : []));
         return ds.length ? avg(ds) : null;
       })(),
 
@@ -343,8 +391,8 @@ export function useSprintMetrics(
       rightShoulder: buildSeries(jA(rElb, rSho, rHip), fps),
       leftElbow: buildSeries(jA(lSho, lElb, lWri), fps),
       rightElbow: buildSeries(jA(rSho, rElb, rWri), fps),
-      leftWrist: buildSeries(jA(lElb, lWri, lToe), fps), // proxy: wrist extension
-      rightWrist: buildSeries(jA(rElb, rWri, rToe), fps),
+      leftWrist: buildSeries(jA(lElb, lWri, lHandMcp), fps),
+      rightWrist: buildSeries(jA(rElb, rWri, rHandMcp), fps),
 
       // Segment angles
       torso: buildSeries(trunkDir, fps),
@@ -353,7 +401,7 @@ export function useSprintMetrics(
       leftShin: buildSeries(iA(lKne, lAnk), fps),
       rightShin: buildSeries(iA(rKne, rAnk), fps),
 
-      com: com.map((p, i) => ({ frame: i, x: p?.x ?? 0, y: p?.y ?? 0 })),
+      com: com.map((p, i) => ({ frame: i, x: p?.x ?? null, y: p?.y ?? null })),
 
       comSeries: (() => {
         const rawX = com.map((p) => p?.x ?? null);
@@ -373,10 +421,10 @@ export function useSprintMetrics(
         // Relative displacement from frame-0 position
         const x0 = sx_m[0] ?? 0;
         const x = sx_m.map((v) => v - x0);
-        // Velocity and speed in m/s
+        // Velocity and speed in m/s; signed acceleration (negative = braking/deceleration)
         const vx = derivative(sx_m, fps);
         const speed = vx.map(Math.abs);
-        const accel = derivative(speed, fps).map(Math.abs);
+        const accel = derivative(speed, fps);
         // Cumulative horizontal distance travelled
         const distance: number[] = [0];
         for (let i = 1; i < speed.length; i++)
@@ -384,5 +432,5 @@ export function useSprintMetrics(
         return { x, speed, accel, distance };
       })(),
     };
-  }, [getKeypoints, totalFrames, fps, calibration, frameWidth, frameHeight]);
+  }, [getKeypoints, totalFrames, fps, calibration, frameWidth, frameHeight, flipH]);
 }

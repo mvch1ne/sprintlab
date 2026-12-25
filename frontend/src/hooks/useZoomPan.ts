@@ -60,7 +60,7 @@ export function useZoomPan(toolActive: boolean) {
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  });
+  }, [clampPan]);
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {

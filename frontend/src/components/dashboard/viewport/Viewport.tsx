@@ -1,6 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
-import { FilePlayIcon, Clock, Upload, Layers, Box, Pencil, Eye, EyeOff, Zap, Activity } from 'lucide-react';
-import { IconDimensions } from '@tabler/icons-react';
+import { FilePlayIcon, Clock, Upload, Layers, Box, Pencil, Eye, EyeOff, Zap, Activity, Scaling } from 'lucide-react';
 import { VideoLayer } from './VideoLayer';
 import { ControlPanel } from './ControlPanel';
 import { StageBar } from './StageBar';
@@ -18,7 +17,7 @@ import { TrimCropPanel } from './TrimAndCrop/TrimCropPanel';
 import { CropOverlay } from './TrimAndCrop/CropOverlay';
 import { useExport } from './videoUtilities/useExport';
 import { useStatus } from './StatusBar/StatusContext';
-import { useVideoContext } from '../VideoContext';
+import { useVideoContext, useSetCurrentFrame } from '../VideoContext';
 import { usePose } from '../PoseContext';
 import { useUI } from '../UIContext';
 import { useCommands } from '../CommandContext';
@@ -45,7 +44,6 @@ import { useCoM } from '../../../hooks/useCoM';
 import { useTrimCrop } from '../../../hooks/useTrimCrop';
 
 export const Viewport = () => {
-  const sectionHeights = { header: '1.25rem' };
   const exportingRef = useRef(false);
 
   // ── Pose ──────────────────────────────────────────────────────────────────
@@ -81,7 +79,12 @@ export const Viewport = () => {
   // Use a ref so the resetAll callback always sees the latest hook references
   // (several hooks are declared after `video`).
   const resetAllRef = useRef<(meta: VideoMeta) => void>(() => {});
-  const video = useVideoPlayback(
+  const {
+    fileInputRef,
+    videoElRef,
+    currentFrameRef,
+    ...video
+  } = useVideoPlayback(
     useCallback((meta: VideoMeta) => resetAllRef.current(meta), []),
   );
 
@@ -108,16 +111,18 @@ export const Viewport = () => {
     calibration: cal.calibration,
     poseFrameW,
     sprintStart,
+    com: metrics?.com,
+    flipH,
   });
 
   // ── CoM ─────────────────────────────────────────────────────────────────
-  const com = useCoM(getKeypoints, video.currentFrameRef);
+  const com = useCoM(getKeypoints, currentFrameRef);
 
   // ── Measurements ────────────────────────────────────────────────────────
   const meas = useMeasurements(cal.calibration);
 
   // ── Trim & Crop ─────────────────────────────────────────────────────────
-  const trimCrop = useTrimCrop(video.videoMeta?.duration ?? 0);
+  const trimCrop = useTrimCrop();
 
   // ── Zoom & Pan ──────────────────────────────────────────────────────────
   const toolActive =
@@ -127,29 +132,39 @@ export const Viewport = () => {
     trimCrop.drawingCrop ||
     sprint.annotateMode !== 'off';
 
-  const zoom = useZoomPan(toolActive);
+  const {
+    mainRef: zoomMainRef,
+    transform: zoomTransform,
+    onPointerDown: zoomPointerDown,
+    onPointerMove: zoomPointerMove,
+    onPointerUp: zoomPointerUp,
+    resetTransform: zoomResetTransform,
+    zoomLabel,
+  } = useZoomPan(toolActive);
 
   // ── Wire up resetAll now that all hooks are available ───────────────────
-  resetAllRef.current = (meta: VideoMeta) => {
-    setStartFrame(null);
-    cal.reset();
-    meas.reset();
-    setPoseEnabled(false);
-    setShowPosePanel(false);
-    setViewMode('video');
-    setSprintStart(null);
-    setSprintFinish(null);
-    sprint.reset();
-    com.reset();
-    resetPose();
-    setLandmarkVisibility(buildDefaultVisibility());
-    trimCrop.reset(meta.duration);
-    zoom.resetTransform();
-  };
+  useEffect(() => {
+    resetAllRef.current = (meta: VideoMeta) => {
+      setStartFrame(null);
+      cal.reset();
+      meas.reset();
+      setPoseEnabled(false);
+      setShowPosePanel(false);
+      setViewMode('video');
+      setSprintStart(null);
+      setSprintFinish(null);
+      sprint.reset();
+      com.reset();
+      resetPose();
+      setLandmarkVisibility(buildDefaultVisibility());
+      trimCrop.reset(meta.duration);
+      zoomResetTransform();
+    };
+  });
 
   // ── Publish to VideoContext ─────────────────────────────────────────────
+  const ctxSetFrame = useSetCurrentFrame();
   const {
-    setCurrentFrame: ctxSetFrame,
     setFps: ctxSetFps,
     setTotalFrames: ctxSetTotal,
     setCalibration: ctxSetCal,
@@ -164,16 +179,10 @@ export const Viewport = () => {
     setSprintMode: ctxSetSprintMode,
     setConfirmedSprintStart: ctxSetConfirmedSprintStart,
     setProposedSprintStart: ctxSetProposedSprintStart,
-    setReactionTime: ctxSetReactionTime,
-    setReactionTimeEnabled: ctxSetReactionTimeEnabled,
     sprintMode,
     sprintDirection,
     setSprintDirection: ctxSetSprintDirection,
   } = useVideoContext();
-
-  // Suppress unused setter warnings
-  void ctxSetReactionTime;
-  void ctxSetReactionTimeEnabled;
 
   useEffect(() => { ctxSetDeleteContact(sprint.deleteContact); return () => ctxSetDeleteContact(null); }, [sprint.deleteContact, ctxSetDeleteContact]);
   useEffect(() => { ctxSetEditContact(sprint.editContact); return () => ctxSetEditContact(null); }, [sprint.editContact, ctxSetEditContact]);
@@ -191,10 +200,13 @@ export const Viewport = () => {
   const proposedSprintStartFrame = useMemo(() => {
     const comData = sprint.metricsWithMerged?.com;
     if (!comData || comData.length < 5) return null;
-    const baselineX = comData[0].x;
+    const firstValid = comData.find((p) => p.x !== null);
+    if (!firstValid || firstValid.x === null) return null;
+    const baselineX = firstValid.x;
     const thresholdPx = poseFrameW > 0 ? poseFrameW * 0.01 : 5;
-    for (let fi = 1; fi < comData.length; fi++) {
-      if (Math.abs(comData[fi].x - baselineX) > thresholdPx) return fi;
+    for (let fi = firstValid.frame + 1; fi < comData.length; fi++) {
+      const cx = comData[fi].x;
+      if (cx !== null && Math.abs(cx - baselineX) > thresholdPx) return fi;
     }
     return null;
   }, [sprint.metricsWithMerged, poseFrameW]);
@@ -241,22 +253,23 @@ export const Viewport = () => {
 
   // ── Export ──────────────────────────────────────────────────────────────
   const { exportStatus, exportProgress, lastExportUrl, lastExportTitle, startExport } = useExport({
-    videoElRef: video.videoElRef,
+    videoElRef,
     exportingRef,
     videoWidth: video.videoMeta?.width ?? 0,
     videoHeight: video.videoMeta?.height ?? 0,
     fps,
     trimPoints: trimCrop.trimPoints,
     cropRect: trimCrop.cropRect,
+    flipH,
     title: video.videoMeta?.title ?? 'clip',
   });
 
   // ── Trigger pose analysis when enabled ─────────────────────────────────
   useEffect(() => {
     if (!poseEnabled || !video.videoMeta?.src) return;
-    analyseVideo(video.videoMeta.src);
+    analyseVideo(video.videoMeta.src, video.videoMeta.title);
     return () => resetPose();
-  }, [poseEnabled, video.videoMeta?.src, analyseVideo, resetPose]);
+  }, [poseEnabled, video.videoMeta?.src, video.videoMeta?.title, analyseVideo, resetPose]);
 
   // ── Reset sprint analysis ──────────────────────────────────────────────
   const resetSprintAnalysis = useCallback(() => {
@@ -266,57 +279,77 @@ export const Viewport = () => {
     sprint.setAnnotateMode('off');
   }, [com, sprint]);
 
-  // ── Register actions into CommandContext ────────────────────────────────
+  // ── Register actions into CommandContext (once, via latest-handler ref) ─
   const cmds = useCommands();
-
+  const cmdHandlersRef = useRef<Record<string, () => void>>({});
   useEffect(() => {
     const SPEED_OPTIONS = [0.0625, 0.125, 0.25, 0.5, 1, 1.5, 2, 4];
-    const unsubs = [
-      cmds.register('toggle-play', () => video.setPlaying((p: boolean) => !p)),
-      cmds.register('step-forward', () => {
+    cmdHandlersRef.current = {
+      'toggle-play': () => {
+        if (video.videoEnded) {
+          video.seekToFrame(0, totalFrames);
+          video.setPlaying(true);
+        } else {
+          video.setPlaying((p: boolean) => !p);
+        }
+      },
+      'step-forward': () => {
         video.setPlaying(false);
-        video.seekToFrame(Math.min(video.currentFrameRef.current + 1, totalFrames - 1), totalFrames);
-      }),
-      cmds.register('step-back', () => {
+        video.seekToFrame(Math.min(currentFrameRef.current + 1, totalFrames - 1), totalFrames);
+      },
+      'step-back': () => {
         video.setPlaying(false);
-        video.seekToFrame(Math.max(video.currentFrameRef.current - 1, 0), totalFrames);
-      }),
-      cmds.register('jump-forward-10', () => {
+        video.seekToFrame(Math.max(currentFrameRef.current - 1, 0), totalFrames);
+      },
+      'jump-forward-10': () => {
         video.setPlaying(false);
-        video.seekToFrame(Math.min(video.currentFrameRef.current + 10, totalFrames - 1), totalFrames);
-      }),
-      cmds.register('jump-back-10', () => {
+        video.seekToFrame(Math.min(currentFrameRef.current + 10, totalFrames - 1), totalFrames);
+      },
+      'jump-back-10': () => {
         video.setPlaying(false);
-        video.seekToFrame(Math.max(video.currentFrameRef.current - 10, 0), totalFrames);
-      }),
-      cmds.register('jump-start', () => video.seekToFrame(0, totalFrames)),
-      cmds.register('jump-end', () => video.seekToFrame(totalFrames - 1, totalFrames)),
-      cmds.register('speed-0.25', () => video.setPlaybackRate(0.25)),
-      cmds.register('speed-0.5', () => video.setPlaybackRate(0.5)),
-      cmds.register('speed-1', () => video.setPlaybackRate(1)),
-      cmds.register('speed-2', () => video.setPlaybackRate(2)),
-      cmds.register('speed-down', () => {
+        video.seekToFrame(Math.max(currentFrameRef.current - 10, 0), totalFrames);
+      },
+      'jump-start': () => video.seekToFrame(0, totalFrames),
+      'jump-end': () => video.seekToFrame(totalFrames - 1, totalFrames),
+      'speed-0.25': () => video.setPlaybackRate(0.25),
+      'speed-0.5': () => video.setPlaybackRate(0.5),
+      'speed-1': () => video.setPlaybackRate(1),
+      'speed-2': () => video.setPlaybackRate(2),
+      'speed-down': () => {
         const idx = SPEED_OPTIONS.indexOf(video.playbackRate);
         if (idx > 0) video.setPlaybackRate(SPEED_OPTIONS[idx - 1]);
-      }),
-      cmds.register('speed-up', () => {
+      },
+      'speed-up': () => {
         const idx = SPEED_OPTIONS.indexOf(video.playbackRate);
         if (idx < SPEED_OPTIONS.length - 1) video.setPlaybackRate(SPEED_OPTIONS[idx + 1]);
-      }),
-      cmds.register('start-calibration', () => { video.setPlaying(false); cal.startCalibration(); }),
-      cmds.register('toggle-distance', () => { video.setPlaying(false); meas.toggleMeasuringDistance(); }),
-      cmds.register('toggle-angle', () => { video.setPlaying(false); meas.toggleMeasuringAngle(); }),
-      cmds.register('toggle-pose', () => setPoseEnabled((v) => !v)),
-      cmds.register('toggle-trim-crop', () => { trimCrop.togglePanel(); zoom.resetTransform(); }),
-      cmds.register('toggle-pose-panel', () => setShowPosePanel((v) => !v)),
-      cmds.register('toggle-measurement-panel', () => meas.toggleMeasurementPanel()),
-      cmds.register('set-start-frame', () => { setStartFrame(video.currentFrameRef.current); ctxSetConfirmedSprintStart(video.currentFrameRef.current); }),
-      cmds.register('clear-start-frame', () => { setStartFrame(null); ctxSetConfirmedSprintStart(null); }),
-      cmds.register('reset-sprint', () => resetSprintAnalysis()),
-      cmds.register('upload-video', () => video.handleUploadClick()),
+      },
+      'start-calibration': () => { video.setPlaying(false); cal.startCalibration(); },
+      'toggle-distance': () => { video.setPlaying(false); meas.toggleMeasuringDistance(); },
+      'toggle-angle': () => { video.setPlaying(false); meas.toggleMeasuringAngle(); },
+      'toggle-pose': () => setPoseEnabled((v) => !v),
+      'toggle-trim-crop': () => { trimCrop.togglePanel(); zoomResetTransform(); },
+      'toggle-pose-panel': () => setShowPosePanel((v) => !v),
+      'toggle-measurement-panel': () => meas.toggleMeasurementPanel(),
+      'set-start-frame': () => { setStartFrame(currentFrameRef.current); ctxSetConfirmedSprintStart(currentFrameRef.current); },
+      'clear-start-frame': () => { setStartFrame(null); ctxSetConfirmedSprintStart(null); },
+      'reset-sprint': () => resetSprintAnalysis(),
+      'upload-video': () => video.handleUploadClick(),
+    };
+  });
+
+  useEffect(() => {
+    const ids = [
+      'toggle-play', 'step-forward', 'step-back', 'jump-forward-10', 'jump-back-10',
+      'jump-start', 'jump-end', 'speed-0.25', 'speed-0.5', 'speed-1', 'speed-2',
+      'speed-down', 'speed-up', 'start-calibration', 'toggle-distance', 'toggle-angle',
+      'toggle-pose', 'toggle-trim-crop', 'toggle-pose-panel', 'toggle-measurement-panel',
+      'set-start-frame', 'clear-start-frame', 'reset-sprint', 'upload-video',
     ];
+    const unsubs = ids.map((id) =>
+      cmds.register(id, () => cmdHandlersRef.current[id]?.()),
+    );
     return () => unsubs.forEach((u) => u());
-  }); // intentionally no deps — re-registers every render to capture latest closures
+  }, [cmds]);
 
   // ── Status bar ─────────────────────────────────────────────────────────
   const { set: setStatus, clear: clearStatus } = useStatus();
@@ -373,9 +406,9 @@ export const Viewport = () => {
   }, [poseEnabled, poseStatus, poseProgress, setStatus, clearStatus]);
 
   useEffect(() => {
-    if (zoom.transform.scale > 1) setStatus('zoom', 'zoom', `${zoom.transform.scale.toFixed(1)}×`, { accent: 'sky' });
+    if (zoomTransform.scale > 1) setStatus('zoom', 'zoom', `${zoomTransform.scale.toFixed(1)}×`, { accent: 'sky' });
     else clearStatus('zoom');
-  }, [zoom.transform.scale, setStatus, clearStatus]);
+  }, [zoomTransform.scale, setStatus, clearStatus]);
 
   // ── Refs for pointer guards ─────────────────────────────────────────────
   const calibratingRef = useRef(cal.calibrating);
@@ -394,7 +427,9 @@ export const Viewport = () => {
   // Publish seekToFrame via a ref-stable wrapper to avoid re-render loops.
   // (handleSeekToFrame changes every render because `video` is a new object.)
   const seekRef = useRef(handleSeekToFrame);
-  seekRef.current = handleSeekToFrame;
+  useEffect(() => {
+    seekRef.current = handleSeekToFrame;
+  }, [handleSeekToFrame]);
   useEffect(() => {
     const stableSeek = (frame: number) => seekRef.current(frame);
     ctxSetSeekToFrame(stableSeek);
@@ -442,19 +477,19 @@ export const Viewport = () => {
             {video.videoMeta && (
               <>
                 <span className="flex items-center gap-1">
-                  <IconDimensions className="h-2.5 w-2.5" />
+                  <Scaling className="h-2.5 w-2.5" />
                   {video.videoMeta.width}×{video.videoMeta.height}
                 </span>
                 <span className="flex items-center gap-1">
                   <Clock className="h-2.5 w-2.5" />
                   {fps % 1 === 0 ? fps : fps.toFixed(3)} fps
                 </span>
-                {zoom.zoomLabel && (
+                {zoomLabel && (
                   <button
-                    onClick={zoom.resetTransform}
+                    onClick={zoomResetTransform}
                     className="text-sky-500 hover:text-sky-400 border border-sky-600/40 px-1 py-px rounded-sm transition-colors cursor-pointer"
                   >
-                    {zoom.zoomLabel} ✕
+                    {zoomLabel} ✕
                   </button>
                 )}
               </>
@@ -573,16 +608,22 @@ export const Viewport = () => {
       </header>
 
       <main
-        ref={zoom.mainRef}
+        ref={zoomMainRef}
         className="flex-1 border border-zinc-400 dark:border-zinc-600 overflow-hidden relative bg-black select-none"
         style={{
-          cursor: toolActive ? 'crosshair' : zoom.transform.scale > 1 ? 'grab' : 'default',
+          cursor: toolActive ? 'crosshair' : zoomTransform.scale > 1 ? 'grab' : 'default',
           touchAction: 'none',
         }}
-        onPointerDown={zoom.onPointerDown}
-        onPointerMove={zoom.onPointerMove}
-        onPointerUp={zoom.onPointerUp}
-        onPointerCancel={zoom.onPointerUp}
+        onDragOver={(e) => { e.preventDefault(); }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const file = e.dataTransfer.files?.[0];
+          if (file && file.type.startsWith('video/')) video.loadFile(file);
+        }}
+        onPointerDown={zoomPointerDown}
+        onPointerMove={zoomPointerMove}
+        onPointerUp={zoomPointerUp}
+        onPointerCancel={zoomPointerUp}
       >
         {video.videoMeta ? (
           <>
@@ -592,7 +633,7 @@ export const Viewport = () => {
             <div
               className="absolute inset-0"
               style={{
-                transform: `${flipH ? 'scaleX(-1) ' : ''}translate(${zoom.transform.x}px, ${zoom.transform.y}px) scale(${zoom.transform.scale})`,
+                transform: `translate(${zoomTransform.x}px, ${zoomTransform.y}px) scale(${zoomTransform.scale})${flipH ? ' scaleX(-1)' : ''}`,
                 transformOrigin: 'center center',
                 willChange: 'transform',
               }}
@@ -607,62 +648,64 @@ export const Viewport = () => {
                 skeletonOnly={viewMode !== 'video' && viewMode !== 'analytics'}
                 onFrameChange={video.setCurrentFrame}
                 onEnded={video.onEnded}
-                onReady={(el) => { video.videoElRef.current = el; }}
+                onReady={video.setVideoEl}
                 getKeypoints={poseEnabled && poseStatus === 'ready' ? getKeypoints : undefined}
                 onKeypoints={poseEnabled && poseStatus === 'ready' ? (kp) => { poseDrawRef.current?.(kp); } : undefined}
               />
-              {poseEnabled && poseStatus === 'ready' && (
-                <PoseOverlay
-                  keypoints={getKeypoints(video.currentFrame)}
-                  frameWidth={poseFrameW}
-                  frameHeight={poseFrameH}
-                  videoNatWidth={video.videoMeta.width}
-                  videoNatHeight={video.videoMeta.height}
-                  visibilityMap={skeletonHidden && viewMode === 'video'
-                    ? Object.fromEntries(LANDMARKS.map((l) => [l.index, false]))
-                    : landmarkVisibility}
-                  showLabels={true}
-                  viewMode={viewMode}
-                  drawRef={poseDrawRef}
-                  groundContacts={sprint.mergedContacts}
-                  annotateMode={sprint.annotateMode}
-                  flipH={flipH}
-                  currentFrame={video.currentFrame}
-                  onAddContact={sprint.addContact}
-                  onMoveContact={sprint.moveContact}
-                  onDeleteContact={sprint.deleteContact}
-                  sprintStart={sprintStart}
-                  sprintFinish={sprintFinish}
-                  onSetMarker={(type, frame, site) => {
-                    const nextStart = type === 'start' ? { frame, site } : sprintStart;
-                    const nextFinish = type === 'finish' ? { frame, site } : sprintFinish;
-                    if (type === 'start') setSprintStart({ frame, site });
-                    else setSprintFinish({ frame, site });
-
-                    let suggested: 'ltr' | 'rtl' | null = null;
-                    if (nextStart && nextFinish) {
-                      suggested = nextStart.site.x > nextFinish.site.x ? 'rtl' : 'ltr';
-                    } else if (nextStart) {
-                      const comData = sprint.metricsWithMerged?.com;
-                      const firstCoM = comData?.find(Boolean)?.x ?? null;
-                      if (firstCoM !== null) {
-                        suggested = firstCoM > nextStart.site.x ? 'rtl' : 'ltr';
-                      }
-                    }
-                    if (suggested !== null && suggested !== sprintDirection) {
-                      setPendingDirection(suggested);
-                    }
-                  }}
-                  onClearMarker={(type) => {
-                    if (type === 'start') setSprintStart(null);
-                    else setSprintFinish(null);
-                  }}
-                  showCoM={com.showCoM}
-                  comEvents={com.comEvents}
-                  showCoMEvents={com.showCoMEvents}
-                />
-              )}
             </div>
+
+            {poseEnabled && poseStatus === 'ready' && (
+              <PoseOverlay
+                keypoints={getKeypoints(video.currentFrame)}
+                frameWidth={poseFrameW}
+                frameHeight={poseFrameH}
+                videoNatWidth={video.videoMeta.width}
+                videoNatHeight={video.videoMeta.height}
+                visibilityMap={skeletonHidden && viewMode === 'video'
+                  ? Object.fromEntries(LANDMARKS.map((l) => [l.index, false]))
+                  : landmarkVisibility}
+                showLabels={true}
+                viewMode={viewMode}
+                drawRef={poseDrawRef}
+                groundContacts={sprint.mergedContacts}
+                annotateMode={sprint.annotateMode}
+                flipH={flipH}
+                transform={zoomTransform}
+                currentFrame={video.currentFrame}
+                onAddContact={sprint.addContact}
+                onMoveContact={sprint.moveContact}
+                onDeleteContact={sprint.deleteContact}
+                sprintStart={sprintStart}
+                sprintFinish={sprintFinish}
+                onSetMarker={(type, frame, site) => {
+                  const nextStart = type === 'start' ? { frame, site } : sprintStart;
+                  const nextFinish = type === 'finish' ? { frame, site } : sprintFinish;
+                  if (type === 'start') setSprintStart({ frame, site });
+                  else setSprintFinish({ frame, site });
+
+                  let suggested: 'ltr' | 'rtl' | null = null;
+                  if (nextStart && nextFinish) {
+                    suggested = nextStart.site.x > nextFinish.site.x ? 'rtl' : 'ltr';
+                  } else if (nextStart) {
+                    const comData = sprint.metricsWithMerged?.com;
+                    const firstCoM = comData?.find((p) => p.x !== null)?.x ?? null;
+                    if (firstCoM !== null) {
+                      suggested = firstCoM > nextStart.site.x ? 'rtl' : 'ltr';
+                    }
+                  }
+                  if (suggested !== null && suggested !== sprintDirection) {
+                    setPendingDirection(suggested);
+                  }
+                }}
+                onClearMarker={(type) => {
+                  if (type === 'start') setSprintStart(null);
+                  else setSprintFinish(null);
+                }}
+                showCoM={com.showCoM}
+                comEvents={com.comEvents}
+                showCoMEvents={com.showCoMEvents}
+              />
+            )}
 
             {video.videoProbing && exportStatus === 'idle' && (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
@@ -678,7 +721,8 @@ export const Viewport = () => {
               cropRect={trimCrop.cropRect}
               videoWidth={video.videoMeta.width}
               videoHeight={video.videoMeta.height}
-              transform={zoom.transform}
+              transform={zoomTransform}
+              flipH={flipH}
               onCropChange={(rect) => trimCrop.setCropRect(rect)}
               onCropComplete={trimCrop.onCropComplete}
             />
@@ -686,7 +730,7 @@ export const Viewport = () => {
             <CalibrationOverlay
               key={cal.calibrationKey}
               active={cal.calibrating}
-              transform={zoom.transform}
+              transform={zoomTransform}
               videoWidth={video.videoMeta.width}
               videoHeight={video.videoMeta.height}
               existingCalibration={cal.calibration}
@@ -695,24 +739,14 @@ export const Viewport = () => {
               flipH={flipH}
             />
 
-            {cal.calibration && !cal.calibrating && (
-              <CalibrationOverlay
-                active={false}
-                transform={zoom.transform}
-                videoWidth={video.videoMeta.width}
-                videoHeight={video.videoMeta.height}
-                existingCalibration={cal.calibration}
-                onCalibrationComplete={() => {}}
-                onCancel={() => {}}
-              />
-            )}
-
             {cal.calibration && (
               <MeasurementOverlay
                 key={meas.measuringKey}
                 active={meas.measuringDistance || meas.measuringAngle}
                 mode={meas.measuringAngle ? 'angle' : 'distance'}
-                transform={zoom.transform}
+                transform={zoomTransform}
+                videoWidth={video.videoMeta.width}
+                videoHeight={video.videoMeta.height}
                 calibration={cal.calibration}
                 measurements={meas.calibratedMeasurements}
                 onMeasurementAdded={meas.addMeasurement}
@@ -845,10 +879,20 @@ export const Viewport = () => {
                           totalFrames: Math.floor(safeDur * fps), duration: safeDur,
                         });
                         setStartFrame(null);
+                        ctxSetConfirmedSprintStart(null);
                         cal.reset();
                         meas.reset();
+                        setPoseEnabled(false);
+                        setShowPosePanel(false);
+                        setViewMode('video');
+                        setFlipH(false);
+                        setSprintStart(null);
+                        setSprintFinish(null);
+                        sprint.reset();
+                        com.reset();
+                        resetPose();
                         trimCrop.setTrimPoints({ inPoint: 0, outPoint: safeDur });
-                        zoom.resetTransform();
+                        zoomResetTransform();
                       };
                     })
                   }
@@ -915,7 +959,7 @@ export const Viewport = () => {
         )}
       </main>
 
-      <input ref={video.fileInputRef} type="file" accept="video/*" className="hidden" onChange={video.handleFileChange} />
+      <input ref={fileInputRef} type="file" accept="video/*" className="hidden" onChange={video.handleFileChange} />
 
       <div className="shrink-0 shadow-[0_-2px_8px_rgba(0,0,0,0.08)] dark:shadow-[0_-2px_8px_rgba(0,0,0,0.3)]">
         <StageBar />
@@ -932,6 +976,12 @@ export const Viewport = () => {
           onSeekToFrame={handleSeekToFrame}
           startFrame={startFrame}
           onSetStartFrame={() => { setStartFrame(video.currentFrame); ctxSetConfirmedSprintStart(video.currentFrame); }}
+          onConfirmProposedStart={() => {
+            if (proposedSprintStartFrame !== null) {
+              setStartFrame(proposedSprintStartFrame);
+              ctxSetConfirmedSprintStart(proposedSprintStartFrame);
+            }
+          }}
           onClearStartFrame={() => { setStartFrame(null); ctxSetConfirmedSprintStart(null); }}
           proposedStartFrame={proposedSprintStartFrame}
           calibration={cal.calibration}
@@ -950,7 +1000,7 @@ export const Viewport = () => {
           showPosePanel={showPosePanel}
           onTogglePosePanel={() => setShowPosePanel((v) => !v)}
           showTrimCropPanel={trimCrop.showTrimCropPanel}
-          onToggleTrimCropPanel={() => { trimCrop.togglePanel(); zoom.resetTransform(); }}
+          onToggleTrimCropPanel={() => { trimCrop.togglePanel(); zoomResetTransform(); }}
           poseReady={poseEnabled && poseStatus === 'ready'}
           showCoM={com.showCoM}
           onToggleCoM={com.toggleCoM}

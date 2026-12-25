@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { probeVideoFps } from '../components/dashboard/viewport/videoUtilities/probeVideoFps';
 
 export interface VideoMeta {
@@ -27,23 +27,55 @@ export function useVideoPlayback(resetAll: (meta: VideoMeta) => void) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const currentFrameRef = useRef(0);
-  currentFrameRef.current = currentFrame;
+  const activeSrcRef = useRef<string | null>(null);
+  const loadTokenRef = useRef(0);
 
-  const handleFileChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      if (videoMeta?.src) URL.revokeObjectURL(videoMeta.src);
+  useEffect(() => {
+    currentFrameRef.current = currentFrame;
+  }, [currentFrame]);
+
+  useEffect(() => {
+    return () => {
+      if (activeSrcRef.current) {
+        URL.revokeObjectURL(activeSrcRef.current);
+        activeSrcRef.current = null;
+      }
+    };
+  }, []);
+
+  const setVideoEl = useCallback((el: HTMLVideoElement | null) => {
+    videoElRef.current = el;
+  }, []);
+
+  const loadFile = useCallback(
+    (file: File) => {
+      const token = ++loadTokenRef.current;
       const src = URL.createObjectURL(file);
       const tmp = document.createElement('video');
       tmp.src = src;
       tmp.muted = true;
       tmp.preload = 'auto';
 
+      tmp.onerror = () => {
+        URL.revokeObjectURL(src);
+        if (loadTokenRef.current === token) setVideoProbing(false);
+      };
+
       tmp.onloadedmetadata = async () => {
+        if (loadTokenRef.current !== token) {
+          URL.revokeObjectURL(src);
+          return;
+        }
         setVideoProbing(true);
         const fps = await probeVideoFps(src);
+        if (loadTokenRef.current !== token) {
+          URL.revokeObjectURL(src);
+          return;
+        }
         setVideoProbing(false);
+
+        if (activeSrcRef.current) URL.revokeObjectURL(activeSrcRef.current);
+        activeSrcRef.current = src;
 
         const meta: VideoMeta = {
           src,
@@ -64,7 +96,17 @@ export function useVideoPlayback(resetAll: (meta: VideoMeta) => void) {
         resetAll(meta);
       };
     },
-    [videoMeta, resetAll],
+    [resetAll],
+  );
+
+  const handleFileChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      loadFile(file);
+    },
+    [loadFile],
   );
 
   const seekToFrame = useCallback(
@@ -95,6 +137,7 @@ export function useVideoPlayback(resetAll: (meta: VideoMeta) => void) {
    * Does NOT trigger resetAll — caller manages specific resets.
    */
   const replaceVideoMeta = useCallback((meta: VideoMeta) => {
+    activeSrcRef.current = meta.src;
     setVideoMeta(meta);
     setCurrentFrame(0);
     setIsPlaying(false);
@@ -115,7 +158,9 @@ export function useVideoPlayback(resetAll: (meta: VideoMeta) => void) {
     videoProbing,
     fileInputRef,
     videoElRef,
+    setVideoEl,
     currentFrameRef,
+    loadFile,
     handleFileChange,
     seekToFrame,
     onEnded,

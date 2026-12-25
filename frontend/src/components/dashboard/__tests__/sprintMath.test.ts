@@ -93,6 +93,12 @@ describe('derivative', () => {
     expect(derivative([1, 2, 3, 4, 5], 30).length).toBe(5);
   });
 
+  it('handles empty, 1-element, and 2-element arrays without NaN', () => {
+    expect(derivative([], 30)).toEqual([]);
+    expect(derivative([42], 30)).toEqual([0]);
+    expect(derivative([10, 12], 30)).toEqual([60, 60]);
+  });
+
   it('approximates the rate of change of a linear signal', () => {
     // f(i) = i → derivative should be ~fps * 1/2 * 2 = fps... actually central diff:
     // d[i] = (arr[i+1] - arr[i-1]) * fps / 2 = 2 * fps / 2 = fps

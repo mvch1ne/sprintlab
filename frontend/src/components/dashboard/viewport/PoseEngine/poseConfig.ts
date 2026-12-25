@@ -3,8 +3,8 @@
 //   0–16   body (COCO 17)
 //   17–22  feet (big toe, small toe, heel × 2)
 //   23–90  face (68 landmarks)
-//   91–112 left hand (21)
-//   113–132 right hand (21)
+//   91–111 left hand (21)
+//   112–132 right hand (21)
 
 export interface LandmarkDef {
   index: number;
@@ -41,7 +41,7 @@ export const LANDMARKS: LandmarkDef[] = [
   { index: 21, name: 'Right Small Toe', region: 'lower', defaultOff: true },
   { index: 22, name: 'Right Heel', region: 'lower' },
 
-  // ── Left hand (91-112) — all off by default ───────────────────────────────
+  // ── Left hand (91-111) — all off by default ───────────────────────────────
   { index: 91, name: 'L Wrist', region: 'hand', defaultOff: true },
   { index: 92, name: 'L Thumb CMC', region: 'hand', defaultOff: true },
   { index: 93, name: 'L Thumb MCP', region: 'hand', defaultOff: true },
@@ -63,30 +63,29 @@ export const LANDMARKS: LandmarkDef[] = [
   { index: 109, name: 'L Pinky PIP', region: 'hand', defaultOff: true },
   { index: 110, name: 'L Pinky DIP', region: 'hand', defaultOff: true },
   { index: 111, name: 'L Pinky Tip', region: 'hand', defaultOff: true },
-  { index: 112, name: 'L Palm', region: 'hand', defaultOff: true },
 
-  // ── Right hand (113-132) — all off by default ─────────────────────────────
-  { index: 113, name: 'R Wrist', region: 'hand', defaultOff: true },
-  { index: 114, name: 'R Thumb CMC', region: 'hand', defaultOff: true },
-  { index: 115, name: 'R Thumb MCP', region: 'hand', defaultOff: true },
-  { index: 116, name: 'R Thumb IP', region: 'hand', defaultOff: true },
-  { index: 117, name: 'R Thumb Tip', region: 'hand', defaultOff: true },
-  { index: 118, name: 'R Index MCP', region: 'hand', defaultOff: true },
-  { index: 119, name: 'R Index PIP', region: 'hand', defaultOff: true },
-  { index: 120, name: 'R Index DIP', region: 'hand', defaultOff: true },
-  { index: 121, name: 'R Index Tip', region: 'hand', defaultOff: true },
-  { index: 122, name: 'R Middle MCP', region: 'hand', defaultOff: true },
-  { index: 123, name: 'R Middle PIP', region: 'hand', defaultOff: true },
-  { index: 124, name: 'R Middle DIP', region: 'hand', defaultOff: true },
-  { index: 125, name: 'R Middle Tip', region: 'hand', defaultOff: true },
-  { index: 126, name: 'R Ring MCP', region: 'hand', defaultOff: true },
-  { index: 127, name: 'R Ring PIP', region: 'hand', defaultOff: true },
-  { index: 128, name: 'R Ring DIP', region: 'hand', defaultOff: true },
-  { index: 129, name: 'R Ring Tip', region: 'hand', defaultOff: true },
-  { index: 130, name: 'R Pinky MCP', region: 'hand', defaultOff: true },
-  { index: 131, name: 'R Pinky PIP', region: 'hand', defaultOff: true },
-  { index: 132, name: 'R Pinky DIP', region: 'hand', defaultOff: true },
-  { index: 133, name: 'R Pinky Tip', region: 'hand', defaultOff: true },
+  // ── Right hand (112-132) — all off by default ─────────────────────────────
+  { index: 112, name: 'R Wrist', region: 'hand', defaultOff: true },
+  { index: 113, name: 'R Thumb CMC', region: 'hand', defaultOff: true },
+  { index: 114, name: 'R Thumb MCP', region: 'hand', defaultOff: true },
+  { index: 115, name: 'R Thumb IP', region: 'hand', defaultOff: true },
+  { index: 116, name: 'R Thumb Tip', region: 'hand', defaultOff: true },
+  { index: 117, name: 'R Index MCP', region: 'hand', defaultOff: true },
+  { index: 118, name: 'R Index PIP', region: 'hand', defaultOff: true },
+  { index: 119, name: 'R Index DIP', region: 'hand', defaultOff: true },
+  { index: 120, name: 'R Index Tip', region: 'hand', defaultOff: true },
+  { index: 121, name: 'R Middle MCP', region: 'hand', defaultOff: true },
+  { index: 122, name: 'R Middle PIP', region: 'hand', defaultOff: true },
+  { index: 123, name: 'R Middle DIP', region: 'hand', defaultOff: true },
+  { index: 124, name: 'R Middle Tip', region: 'hand', defaultOff: true },
+  { index: 125, name: 'R Ring MCP', region: 'hand', defaultOff: true },
+  { index: 126, name: 'R Ring PIP', region: 'hand', defaultOff: true },
+  { index: 127, name: 'R Ring DIP', region: 'hand', defaultOff: true },
+  { index: 128, name: 'R Ring Tip', region: 'hand', defaultOff: true },
+  { index: 129, name: 'R Pinky MCP', region: 'hand', defaultOff: true },
+  { index: 130, name: 'R Pinky PIP', region: 'hand', defaultOff: true },
+  { index: 131, name: 'R Pinky DIP', region: 'hand', defaultOff: true },
+  { index: 132, name: 'R Pinky Tip', region: 'hand', defaultOff: true },
 ];
 
 export const CONNECTIONS: [number, number][] = [

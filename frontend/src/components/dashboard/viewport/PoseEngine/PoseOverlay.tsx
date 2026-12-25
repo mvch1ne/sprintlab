@@ -4,6 +4,11 @@ import type { Keypoint } from './usePoseLandmarker';
 import type { GroundContactEvent } from '../../useSprintMetrics';
 import type { CoMEvent } from '../../VideoContext';
 import { LANDMARKS, CONNECTIONS, REGION_COLORS } from './poseConfig';
+import {
+  videoNormToScreen,
+  screenToVideoNorm,
+  type ViewportTransform,
+} from '@/lib/viewportCoords';
 
 export type ViewMode = 'video' | 'skeleton' | 'body' | 'neon' | 'grad' | 'analytics' | 'bio';
 
@@ -49,19 +54,13 @@ interface Props {
   comEvents?: CoMEvent[];
   showCoMEvents?: boolean;
   flipH?: boolean;
+  transform?: ViewportTransform;
 }
 
 const SCORE_THRESHOLD = 0.43;
 const DOT_RADIUS = 4;
 const LINE_WIDTH = 1.5;
-
-function letterboxRect(cw: number, ch: number, nw: number, nh: number) {
-  if (!nw || !nh) return { left: 0, top: 0, width: cw, height: ch };
-  const scale = Math.min(cw / nw, ch / nh);
-  const width = nw * scale;
-  const height = nh * scale;
-  return { left: (cw - width) / 2, top: (ch - height) / 2, width, height };
-}
+const DEFAULT_TRANSFORM: ViewportTransform = { scale: 1, x: 0, y: 0 };
 
 export const PoseOverlay = ({
   keypoints,
@@ -87,65 +86,123 @@ export const PoseOverlay = ({
   comEvents = [],
   showCoMEvents = true,
   flipH = false,
+  transform = DEFAULT_TRANSFORM,
 }: Props) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const mousePosRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Keep latest non-keypoint params in refs so the imperative draw fn is
-  // always fresh without needing to be recreated
-  const frameWidthRef = useRef(frameWidth);
-  const frameHeightRef = useRef(frameHeight);
-  const natWidthRef = useRef(videoNatWidth);
-  const natHeightRef = useRef(videoNatHeight);
-  const visibilityMapRef = useRef(visibilityMap);
-  const showLabelsRef = useRef(showLabels);
-  const viewModeRef = useRef(viewMode);
-  const groundContactsRef = useRef(groundContacts);
-  const annotateModeRef = useRef(annotateMode);
-  const currentFrameRef = useRef(currentFrame);
-  const onAddContactRef = useRef(onAddContact);
-  const onMoveContactRef = useRef(onMoveContact);
-  const onDeleteContactRef = useRef(onDeleteContact);
-  const sprintStartRef = useRef(sprintStart);
-  const sprintFinishRef = useRef(sprintFinish);
-  const onSetMarkerRef = useRef(onSetMarker);
-  const onClearMarkerRef = useRef(onClearMarker);
-  const showCoMRef = useRef(showCoM);
-  const comEventsRef = useRef(comEvents);
-  const showCoMEventsRef = useRef(showCoMEvents);
-  const flipHRef = useRef(flipH);
+  // Single consolidated ref for latest non-keypoint props so imperative draw
+  // and mouse handlers never go stale without 17 separate ref/effect pairs.
+  const latestRef = useRef({
+    frameWidth,
+    frameHeight,
+    videoNatWidth,
+    videoNatHeight,
+    visibilityMap,
+    showLabels,
+    viewMode,
+    groundContacts,
+    annotateMode,
+    currentFrame,
+    onAddContact,
+    onMoveContact,
+    onDeleteContact,
+    sprintStart,
+    sprintFinish,
+    onSetMarker,
+    onClearMarker,
+    showCoM,
+    comEvents,
+    showCoMEvents,
+    flipH,
+    transform,
+  });
 
-  // Cached letterbox transform — populated each draw, used by event handlers
-  const lbRef = useRef({ left: 0, top: 0, width: 0, height: 0 });
-  const sxRef = useRef(1);
-  const syRef = useRef(1);
+  useEffect(() => {
+    latestRef.current = {
+      frameWidth,
+      frameHeight,
+      videoNatWidth,
+      videoNatHeight,
+      visibilityMap,
+      showLabels,
+      viewMode,
+      groundContacts,
+      annotateMode,
+      currentFrame,
+      onAddContact,
+      onMoveContact,
+      onDeleteContact,
+      sprintStart,
+      sprintFinish,
+      onSetMarker,
+      onClearMarker,
+      showCoM,
+      comEvents,
+      showCoMEvents,
+      flipH,
+      transform,
+    };
+  }, [
+    frameWidth,
+    frameHeight,
+    videoNatWidth,
+    videoNatHeight,
+    visibilityMap,
+    showLabels,
+    viewMode,
+    groundContacts,
+    annotateMode,
+    currentFrame,
+    onAddContact,
+    onMoveContact,
+    onDeleteContact,
+    sprintStart,
+    sprintFinish,
+    onSetMarker,
+    onClearMarker,
+    showCoM,
+    comEvents,
+    showCoMEvents,
+    flipH,
+    transform,
+  ]);
 
   // Annotation interaction state
   const draggingRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
   const tempDragRef = useRef<{ id: string; site: { x: number; y: number } } | null>(null);
   const pendingAddRef = useRef<{ x: number; y: number } | null>(null);
 
-  useEffect(() => { frameWidthRef.current = frameWidth; }, [frameWidth]);
-  useEffect(() => { frameHeightRef.current = frameHeight; }, [frameHeight]);
-  useEffect(() => { natWidthRef.current = videoNatWidth; }, [videoNatWidth]);
-  useEffect(() => { natHeightRef.current = videoNatHeight; }, [videoNatHeight]);
-  useEffect(() => { visibilityMapRef.current = visibilityMap; }, [visibilityMap]);
-  useEffect(() => { showLabelsRef.current = showLabels; }, [showLabels]);
-  useEffect(() => { viewModeRef.current = viewMode; }, [viewMode]);
-  useEffect(() => { groundContactsRef.current = groundContacts; }, [groundContacts]);
-  useEffect(() => { annotateModeRef.current = annotateMode; }, [annotateMode]);
-  useEffect(() => { currentFrameRef.current = currentFrame; }, [currentFrame]);
-  useEffect(() => { onAddContactRef.current = onAddContact; }, [onAddContact]);
-  useEffect(() => { onMoveContactRef.current = onMoveContact; }, [onMoveContact]);
-  useEffect(() => { onDeleteContactRef.current = onDeleteContact; }, [onDeleteContact]);
-  useEffect(() => { sprintStartRef.current = sprintStart; }, [sprintStart]);
-  useEffect(() => { sprintFinishRef.current = sprintFinish; }, [sprintFinish]);
-  useEffect(() => { onSetMarkerRef.current = onSetMarker; }, [onSetMarker]);
-  useEffect(() => { onClearMarkerRef.current = onClearMarker; }, [onClearMarker]);
-  useEffect(() => { showCoMRef.current = showCoM; }, [showCoM]);
-  useEffect(() => { comEventsRef.current = comEvents; }, [comEvents]);
-  useEffect(() => { showCoMEventsRef.current = showCoMEvents; }, [showCoMEvents]);
-  useEffect(() => { flipHRef.current = flipH; }, [flipH]);
+  // Convert inference-frame pixel coords -> canvas screen coords
+  const infToCanvas = useCallback((p: { x: number; y: number }, cw: number, ch: number) => {
+    const s = latestRef.current;
+    return videoNormToScreen(
+      { x: p.x / s.frameWidth, y: p.y / s.frameHeight },
+      cw,
+      ch,
+      s.videoNatWidth,
+      s.videoNatHeight,
+      s.transform,
+      s.flipH,
+    );
+  }, []);
+
+  // Convert canvas screen coords -> inference-frame pixel coords
+  const canvasToInf = useCallback((mx: number, my: number, cw: number, ch: number) => {
+    const s = latestRef.current;
+    const norm = screenToVideoNorm(
+      mx,
+      my,
+      cw,
+      ch,
+      s.videoNatWidth,
+      s.videoNatHeight,
+      s.transform,
+      s.flipH,
+      false,
+    );
+    return { x: norm.x * s.frameWidth, y: norm.y * s.frameHeight };
+  }, []);
 
   // ── Core imperative draw — accepts keypoints directly ────────────────────
   const drawKp = useCallback((kp: Keypoint[]) => {
@@ -160,23 +217,13 @@ export const PoseOverlay = ({
     canvas.height = ch;
     ctx.clearRect(0, 0, cw, ch);
 
-    const fw = frameWidthRef.current;
-    const fh = frameHeightRef.current;
+    const st = latestRef.current;
+    const fw = st.frameWidth;
+    const fh = st.frameHeight;
     if (!kp.length || !fw || !fh) return;
 
-    const lb = letterboxRect(cw, ch, natWidthRef.current, natHeightRef.current);
-    const sx = lb.width / fw;
-    const sy = lb.height / fh;
-    // Cache for event handlers
-    lbRef.current = lb;
-    sxRef.current = sx;
-    syRef.current = sy;
-
-    const toCanvas = (p: Keypoint) => ({
-      x: lb.left + p.x * sx,
-      y: lb.top + p.y * sy,
-    });
-    const vm = visibilityMapRef.current;
+    const toCanvas = (p: { x: number; y: number }) => infToCanvas(p, cw, ch);
+    const vm = st.visibilityMap;
     const lmMap = new Map(LANDMARKS.map((l) => [l.index, l]));
 
     const isVisible = (idx: number) => {
@@ -185,7 +232,7 @@ export const PoseOverlay = ({
       return !!p && p.score >= SCORE_THRESHOLD;
     };
 
-    const curVM = viewModeRef.current;
+    const curVM = st.viewMode;
     if (curVM === 'body' || curVM === 'neon' || curVM === 'grad' || curVM === 'analytics' || curVM === 'bio') {
       // ── Body-type modes ─────────────────────────────────────────────────────
       const get = (idx: number) =>
@@ -447,13 +494,10 @@ export const PoseOverlay = ({
     }
 
     // ── Ground contacts + annotation ────────────────────────────────────────
-    const contacts = groundContactsRef.current;
-    const annotate = annotateModeRef.current;
+    const contacts = st.groundContacts;
+    const annotate = st.annotateMode;
     if ((contacts.length > 0 || annotate !== 'off') && fw && fh) {
-      const toC = (p: { x: number; y: number }) => ({
-        x: lb.left + p.x * sx,
-        y: lb.top + p.y * sy,
-      });
+      const toC = toCanvas;
 
       // Effective positions (drag overrides stored site)
       const tempDrag = tempDragRef.current;
@@ -514,9 +558,7 @@ export const PoseOverlay = ({
       if (annotate !== 'off') {
         for (const c of contacts) {
           if (!c.id) continue;
-          const s = effSite(c);
-          const cnx = lb.left + s.x * sx;
-          const cny = lb.top + s.y * sy;
+          const { x: cnx, y: cny } = toC(effSite(c));
           if (Math.hypot((cnx + 9) - mx, (cny - 9) - my) < 8) {
             hoveredDeleteId = c.id;
             break;
@@ -527,9 +569,7 @@ export const PoseOverlay = ({
       let hoveredContact: GroundContactEvent | null = null;
       if (!hoveredDeleteId) {
         for (const c of contacts) {
-          const s = effSite(c);
-          const cnx = lb.left + s.x * sx;
-          const cny = lb.top + s.y * sy;
+          const { x: cnx, y: cny } = toC(effSite(c));
           if (Math.hypot(cnx - mx, cny - my) < HOVER_R) {
             hoveredContact = c;
             break;
@@ -539,9 +579,7 @@ export const PoseOverlay = ({
 
       // Draw nodes
       contacts.forEach((c, idx) => {
-        const s = effSite(c);
-        const cnx = lb.left + s.x * sx;
-        const cny = lb.top + s.y * sy;
+        const { x: cnx, y: cny } = toC(effSite(c));
         const isHov = hoveredContact === c;
         const r = isHov ? 7 : 5;
         const ncol = c.foot === 'left' ? '#10b981' : '#06b6d4';
@@ -587,9 +625,7 @@ export const PoseOverlay = ({
       // Tooltip
       if (hoveredContact) {
         const hc = hoveredContact;
-        const s = effSite(hc);
-        const cnx = lb.left + s.x * sx;
-        const cny = lb.top + s.y * sy;
+        const { x: cnx, y: cny } = toC(effSite(hc));
         const tcol = hc.foot === 'left' ? '#10b981' : '#06b6d4';
         const contactIdx = contacts.indexOf(hc) + 1;
         const lines: string[] = [
@@ -632,13 +668,13 @@ export const PoseOverlay = ({
     }
 
     // ── Sprint start / finish markers ──────────────────────────────────────
-    const markerDefs: Array<{ marker: typeof sprintStartRef.current; type: 'start' | 'finish'; color: string; label: string }> = [
-      { marker: sprintStartRef.current, type: 'start', color: '#22d3ee', label: 'START' },
-      { marker: sprintFinishRef.current, type: 'finish', color: '#f97316', label: 'FINISH' },
+    const markerDefs: Array<{ marker: SprintMarker | null; type: 'start' | 'finish'; color: string; label: string }> = [
+      { marker: st.sprintStart, type: 'start', color: '#22d3ee', label: 'START' },
+      { marker: st.sprintFinish, type: 'finish', color: '#f97316', label: 'FINISH' },
     ];
     for (const { marker, color, label } of markerDefs) {
       if (!marker || !fw || !fh) continue;
-      const mx2 = lb.left + marker.site.x * sx;
+      const mx2 = toCanvas(marker.site).x;
       // Vertical dashed line spanning canvas height
       ctx.save();
       ctx.strokeStyle = color;
@@ -672,7 +708,7 @@ export const PoseOverlay = ({
       const delR = 5;
       const delBx = bx2 + bw2 + delR + 2;
       const delBy = by2 + bh2 / 2;
-      const annotate2 = annotateModeRef.current;
+      const annotate2 = st.annotateMode;
       const isDelHov2 = annotate2 !== 'off' && Math.hypot(delBx - (mousePosRef.current?.x ?? -9999), delBy - (mousePosRef.current?.y ?? -9999)) < 8;
       ctx.beginPath();
       ctx.arc(delBx, delBy, delR, 0, Math.PI * 2);
@@ -690,13 +726,15 @@ export const PoseOverlay = ({
     }
 
     // ── Centre of mass marker (live, current frame) ─────────────────────────
-    if (showCoMRef.current && fw && fh) {
+    if (st.showCoM && fw && fh) {
       const lHip = kp[11];
       const rHip = kp[12];
       const SCORE_MIN = 0.35;
       if (lHip && rHip && lHip.score >= SCORE_MIN && rHip.score >= SCORE_MIN) {
-        const cx = lb.left + ((lHip.x + rHip.x) / 2) * sx;
-        const cy = lb.top + ((lHip.y + rHip.y) / 2) * sy;
+        const { x: cx, y: cy } = toCanvas({
+          x: (lHip.x + rHip.x) / 2,
+          y: (lHip.y + rHip.y) / 2,
+        });
         const r = 6;
         ctx.save();
         ctx.translate(cx, cy);
@@ -718,11 +756,10 @@ export const PoseOverlay = ({
     }
 
     // ── CoM event markers ───────────────────────────────────────────────────
-    if (showCoMEventsRef.current && fw && fh) {
-      const events = comEventsRef.current;
+    if (st.showCoMEvents && fw && fh) {
+      const events = st.comEvents;
       events.forEach((evt, i) => {
-        const ex = lb.left + evt.comSite.x * sx;
-        const ey = lb.top + evt.comSite.y * sy;
+        const { x: ex, y: ey } = toCanvas(evt.comSite);
         const color = '#a78bfa';
         // Vertical dashed line
         ctx.save();
@@ -771,7 +808,7 @@ export const PoseOverlay = ({
       });
     }
 
-    if (showLabelsRef.current && mousePosRef.current) {
+    if (st.showLabels && mousePosRef.current) {
       const { x: mx, y: my } = mousePosRef.current;
       let closest: {
         dist: number;
@@ -804,7 +841,7 @@ export const PoseOverlay = ({
         ctx.fillText(closest.label, bx, by + 8);
       }
     }
-  }, []); // stable — reads everything from refs
+  }, [infToCanvas]); // stable — reads everything from refs
 
   // ── Expose imperative draw to parent via drawRef ─────────────────────────
   useEffect(() => {
@@ -824,7 +861,21 @@ export const PoseOverlay = ({
   // Redraw when any display-affecting prop changes
   useEffect(() => {
     drawKp(currentKpRef.current);
-  }, [visibilityMap, showLabels, viewMode, groundContacts, annotateMode, sprintStart, sprintFinish, showCoM, comEvents, showCoMEvents, drawKp]);
+  }, [
+    visibilityMap,
+    showLabels,
+    viewMode,
+    groundContacts,
+    annotateMode,
+    sprintStart,
+    sprintFinish,
+    showCoM,
+    comEvents,
+    showCoMEvents,
+    flipH,
+    transform,
+    drawKp,
+  ]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -835,60 +886,55 @@ export const PoseOverlay = ({
   }, [drawKp]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
+    const canvas = e.currentTarget;
+    const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     mousePosRef.current = { x: mx, y: my };
 
     if (draggingRef.current) {
       const { id, offsetX, offsetY } = draggingRef.current;
-      const lb = lbRef.current;
       tempDragRef.current = {
         id,
-        site: {
-          x: (mx - offsetX - lb.left) / sxRef.current,
-          y: (my - offsetY - lb.top) / syRef.current,
-        },
+        site: canvasToInf(mx - offsetX, my - offsetY, rect.width, rect.height),
       };
     }
     drawKp(currentKpRef.current);
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (annotateModeRef.current === 'off') return;
+    const st = latestRef.current;
+    if (st.annotateMode === 'off') return;
     e.stopPropagation(); // prevent viewport pan
-    const rect = e.currentTarget.getBoundingClientRect();
+    const canvas = e.currentTarget;
+    const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-    const lb = lbRef.current;
-    const sx = sxRef.current;
-    const sy = syRef.current;
-    const contacts = groundContactsRef.current;
+    const cw = rect.width;
+    const ch = rect.height;
+    const contacts = st.groundContacts;
 
     // Check × delete buttons for sprint markers
     const markerEntries: Array<{ marker: SprintMarker | null; type: 'start' | 'finish'; label: string }> = [
-      { marker: sprintStartRef.current, type: 'start', label: 'START' },
-      { marker: sprintFinishRef.current, type: 'finish', label: 'FINISH' },
+      { marker: st.sprintStart, type: 'start', label: 'START' },
+      { marker: st.sprintFinish, type: 'finish', label: 'FINISH' },
     ];
-    const canvas2 = canvasRef.current;
-    if (canvas2) {
-      for (const { marker, type, label } of markerEntries) {
-        if (!marker) continue;
-        const mx2 = lb.left + marker.site.x * sx;
-        const ctx2 = canvas2.getContext('2d')!;
-        ctx2.font = 'bold 9px "DM Mono", monospace';
-        const tw2 = ctx2.measureText(label).width;
-        const bw2 = tw2 + 10;
-        const bh2 = 14;
-        const bx2 = mx2 - bw2 / 2;
-        const by2 = 6;
-        const delR = 5;
-        const delBx = bx2 + bw2 + delR + 2;
-        const delBy = by2 + bh2 / 2;
-        if (Math.hypot(delBx - mx, delBy - my) < 8) {
-          onClearMarkerRef.current?.(type);
-          return;
-        }
+    for (const { marker, type, label } of markerEntries) {
+      if (!marker) continue;
+      const mx2 = infToCanvas(marker.site, cw, ch).x;
+      const ctx2 = canvas.getContext('2d')!;
+      ctx2.font = 'bold 9px "DM Mono", monospace';
+      const tw2 = ctx2.measureText(label).width;
+      const bw2 = tw2 + 10;
+      const bh2 = 14;
+      const bx2 = mx2 - bw2 / 2;
+      const by2 = 6;
+      const delR = 5;
+      const delBx = bx2 + bw2 + delR + 2;
+      const delBy = by2 + bh2 / 2;
+      if (Math.hypot(delBx - mx, delBy - my) < 8) {
+        st.onClearMarker?.(type);
+        return;
       }
     }
 
@@ -896,13 +942,12 @@ export const PoseOverlay = ({
     for (const c of contacts) {
       if (!c.id) continue;
       const s = tempDragRef.current?.id === c.id ? tempDragRef.current!.site : c.contactSite;
-      const cnx = lb.left + s.x * sx;
-      const cny = lb.top + s.y * sy;
+      const { x: cnx, y: cny } = infToCanvas(s, cw, ch);
       const r = 5;
       const bx = cnx + r + 2;
       const by = cny - r - 2;
       if (Math.hypot(bx - mx, by - my) < 8) {
-        onDeleteContactRef.current?.(c.id);
+        st.onDeleteContact?.(c.id);
         return;
       }
     }
@@ -910,8 +955,7 @@ export const PoseOverlay = ({
     // Check if clicking on a draggable manual contact
     for (const c of contacts) {
       if (!c.isManual || !c.id) continue;
-      const cnx = lb.left + c.contactSite.x * sx;
-      const cny = lb.top + c.contactSite.y * sy;
+      const { x: cnx, y: cny } = infToCanvas(c.contactSite, cw, ch);
       if (Math.hypot(cnx - mx, cny - my) < 12) {
         draggingRef.current = { id: c.id, offsetX: mx - cnx, offsetY: my - cny };
         return;
@@ -923,19 +967,23 @@ export const PoseOverlay = ({
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (annotateModeRef.current === 'off') return;
+    const st = latestRef.current;
+    if (st.annotateMode === 'off') return;
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
 
     if (draggingRef.current) {
       const id = draggingRef.current.id;
-      const lb = lbRef.current;
-      const site = tempDragRef.current?.site ?? {
-        x: (mx - draggingRef.current.offsetX - lb.left) / sxRef.current,
-        y: (my - draggingRef.current.offsetY - lb.top) / syRef.current,
-      };
-      onMoveContactRef.current?.(id, site);
+      const site =
+        tempDragRef.current?.site ??
+        canvasToInf(
+          mx - draggingRef.current.offsetX,
+          my - draggingRef.current.offsetY,
+          rect.width,
+          rect.height,
+        );
+      st.onMoveContact?.(id, site);
       draggingRef.current = null;
       tempDragRef.current = null;
       drawKp(currentKpRef.current);
@@ -947,19 +995,16 @@ export const PoseOverlay = ({
       pendingAddRef.current = null;
       if (Math.hypot(mx - pa.x, my - pa.y) < 8) {
         // Click (not drag) — add contact or set marker at this position
-        const lb = lbRef.current;
-        const ixRaw = (mx - lb.left) / sxRef.current;
-        const ix = flipHRef.current ? frameWidthRef.current - ixRaw : ixRaw;
-        const iy = (my - lb.top) / syRef.current;
-        if (ix >= 0 && iy >= 0) {
-          const mode = annotateModeRef.current;
+        const { x: ix, y: iy } = canvasToInf(mx, my, rect.width, rect.height);
+        if (ix >= 0 && iy >= 0 && ix <= st.frameWidth && iy <= st.frameHeight) {
+          const mode = st.annotateMode;
           if (mode === 'start' || mode === 'finish') {
-            onSetMarkerRef.current?.(mode, currentFrameRef.current, { x: ix, y: iy });
+            st.onSetMarker?.(mode, st.currentFrame, { x: ix, y: iy });
           } else if (mode === 'left' || mode === 'right') {
-            onAddContactRef.current?.({
+            st.onAddContact?.({
               id: crypto.randomUUID(),
               foot: mode,
-              contactFrame: currentFrameRef.current,
+              contactFrame: st.currentFrame,
               contactSite: { x: ix, y: iy },
             });
           }

@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import type { CalibrationData } from './CalibrationOverlay';
+import {
+  screenToVideoNorm,
+  videoNormToScreen,
+  type ViewportTransform,
+} from '@/lib/viewportCoords';
 
 export interface Measurement {
   id: string;
@@ -18,7 +23,9 @@ export interface Measurement {
 interface Props {
   active: boolean;
   mode: 'distance' | 'angle';
-  transform: { scale: number; x: number; y: number };
+  transform: ViewportTransform;
+  videoWidth: number;
+  videoHeight: number;
   calibration: CalibrationData;
   measurements: Measurement[];
   onMeasurementAdded: (m: Measurement) => void;
@@ -29,6 +36,8 @@ export const MeasurementOverlay = ({
   active,
   mode,
   transform,
+  videoWidth,
+  videoHeight,
   calibration,
   measurements,
   onMeasurementAdded,
@@ -41,37 +50,39 @@ export const MeasurementOverlay = ({
   const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(
     null,
   );
+  const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ro = new ResizeObserver(() => {
+      setCanvasSize({ w: canvas.offsetWidth, h: canvas.offsetHeight });
+    });
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
 
   const screenToNorm = useCallback(
     (e: React.MouseEvent) => {
       const rect = canvasRef.current!.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const w = rect.width;
-      const h = rect.height;
-      const cx = w / 2;
-      const cy = h / 2;
-      const nx = ((sx - cx - transform.x) / transform.scale + cx) / w;
-      const ny = ((sy - cy - transform.y) / transform.scale + cy) / h;
-      const fx = flipH ? 1 - nx : nx;
-      return {
-        x: Math.max(0, Math.min(1, fx)),
-        y: Math.max(0, Math.min(1, ny)),
-      };
+      return screenToVideoNorm(
+        e.clientX - rect.left,
+        e.clientY - rect.top,
+        rect.width,
+        rect.height,
+        videoWidth,
+        videoHeight,
+        transform,
+        flipH,
+      );
     },
-    [transform, flipH],
+    [transform, videoWidth, videoHeight, flipH],
   );
 
   const normToCanvas = useCallback(
-    (pt: { x: number; y: number }, w: number, h: number) => {
-      const cx = w / 2;
-      const cy = h / 2;
-      return {
-        x: (pt.x * w - cx) * transform.scale + cx + transform.x,
-        y: (pt.y * h - cy) * transform.scale + cy + transform.y,
-      };
-    },
-    [transform],
+    (pt: { x: number; y: number }, w: number, h: number) =>
+      videoNormToScreen(pt, w, h, videoWidth, videoHeight, transform, flipH),
+    [transform, videoWidth, videoHeight, flipH],
   );
 
   // Aspect-ratio-corrected distance in normalised space
@@ -210,17 +221,20 @@ export const MeasurementOverlay = ({
       const pc = normToCanvas(c, w, h);
       const angA = Math.atan2(pa.y - pb.y, pa.x - pb.x);
       const angC = Math.atan2(pc.y - pb.y, pc.x - pb.x);
+      let delta = angC - angA;
+      while (delta > Math.PI) delta -= 2 * Math.PI;
+      while (delta < -Math.PI) delta += 2 * Math.PI;
       const r = 18;
       ctx.globalAlpha = alpha;
       ctx.beginPath();
-      ctx.arc(pb.x, pb.y, r, angA, angC, false);
+      ctx.arc(pb.x, pb.y, r, angA, angC, delta < 0);
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.5;
       ctx.setLineDash([]);
       ctx.stroke();
       ctx.globalAlpha = 1;
-      // Label halfway between angles
-      const midAng = angA + (angC - angA) / 2;
+      // Label halfway along the interior arc
+      const midAng = angA + delta / 2;
       const lx = pb.x + Math.cos(midAng) * (r + 14);
       const ly = pb.y + Math.sin(midAng) * (r + 14);
       drawLabel(lx, ly, `${deg.toFixed(1)}°`, color);
@@ -317,6 +331,7 @@ export const MeasurementOverlay = ({
     calibration,
     toMeters,
     angleDeg,
+    canvasSize,
   ]);
 
   const handleClick = useCallback(
@@ -368,16 +383,12 @@ export const MeasurementOverlay = ({
       mode,
       points,
       screenToNorm,
-      toMeters,
+      normDist,
+      calibration.pixelsPerMeter,
       angleDeg,
       onMeasurementAdded,
     ],
   );
-
-  // Reset points when mode changes
-  useEffect(() => {
-    setPoints([]);
-  }, [mode]);
 
   const handleMouseMove = useCallback(
     (e: React.MouseEvent) => {

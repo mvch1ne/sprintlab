@@ -1,7 +1,7 @@
 'use strict';
 
 const { app, BrowserWindow, Menu, session, ipcMain } = require('electron');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -9,6 +9,7 @@ const http = require('http');
 const isDev = !app.isPackaged;
 
 let backendProcess = null;
+let staticServer = null;
 let mainWindow = null;
 let splashWindow = null;
 let frontendURL = null;
@@ -26,23 +27,46 @@ const MIME = {
   '.jpg': 'image/jpeg', '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon', '.woff': 'font/woff',
   '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
   '.mp4': 'video/mp4', '.webm': 'video/webm',
 };
 
 function startStaticServer(rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
       res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
 
-      const { pathname } = new URL(req.url, 'http://localhost');
-      const rel = decodeURIComponent(pathname === '/' ? '/index.html' : pathname).slice(1);
-      const filePath = path.join(rootDir, rel);
+      let pathname;
+      try {
+        ({ pathname } = new URL(req.url, 'http://localhost'));
+      } catch {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+
+      let rel;
+      try {
+        rel = decodeURIComponent(pathname === '/' ? '/index.html' : pathname).replace(/^\/+/, '');
+      } catch {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+
+      const filePath = path.resolve(resolvedRoot, rel);
+      if (filePath !== resolvedRoot && !filePath.startsWith(resolvedRoot + path.sep)) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
 
       fs.readFile(filePath, (err, data) => {
         if (err) {
           // SPA fallback — serve index.html for client-side routes
-          fs.readFile(path.join(rootDir, 'index.html'), (_, html) => {
+          fs.readFile(path.join(resolvedRoot, 'index.html'), (_, html) => {
             if (html) {
               res.writeHead(200, { 'Content-Type': 'text/html' });
               res.end(html);
@@ -59,6 +83,7 @@ function startStaticServer(rootDir) {
       });
     });
 
+    staticServer = server;
     server.listen(0, '127.0.0.1', () => {
       resolve(server.address().port);
     });
@@ -226,7 +251,7 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -242,6 +267,17 @@ function createMainWindow() {
       splashWindow = null;
     }
     mainWindow.show();
+  });
+
+  mainWindow.on('enter-full-screen', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('fullscreen-change', true);
+    }
+  });
+  mainWindow.on('leave-full-screen', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('fullscreen-change', false);
+    }
   });
 
   mainWindow.on('closed', () => {
@@ -277,13 +313,6 @@ app.whenReady().then(async () => {
 
   createMainWindow();
 
-  mainWindow.on('enter-full-screen', () => {
-    mainWindow.webContents.send('fullscreen-change', true);
-  });
-  mainWindow.on('leave-full-screen', () => {
-    mainWindow.webContents.send('fullscreen-change', false);
-  });
-
   ipcMain.on('exit-fullscreen', () => {
     if (mainWindow) mainWindow.setFullScreen(false);
   });
@@ -295,8 +324,21 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  if (staticServer) {
+    staticServer.close();
+    staticServer = null;
+  }
   if (backendProcess) {
-    backendProcess.kill();
+    const pid = backendProcess.pid;
+    if (process.platform === 'win32' && pid) {
+      try {
+        execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
+      } catch {
+        backendProcess.kill();
+      }
+    } else {
+      backendProcess.kill();
+    }
     backendProcess = null;
   }
 });

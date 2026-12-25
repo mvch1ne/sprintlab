@@ -51,6 +51,12 @@ export function smooth(arr: number[], w: number): number[] {
 /** Central-difference derivative, then smooth. */
 export function derivative(arr: number[], fps: number): number[] {
   const n = arr.length;
+  if (n === 0) return [];
+  if (n === 1) return [0];
+  if (n === 2) {
+    const slope = (arr[1] - arr[0]) * fps;
+    return [slope, slope];
+  }
   const d = new Array(n).fill(0);
   for (let i = 1; i < n - 1; i++) d[i] = ((arr[i + 1] - arr[i - 1]) * fps) / 2;
   d[0] = d[1];

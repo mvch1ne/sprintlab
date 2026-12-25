@@ -10,31 +10,32 @@ files:
   - electron/**/*
   - frontend/dist/**/*
 
-# Python backend binary bundled as an extra resource
-extraResources:
-  - from: backend/dist/SprintLabBackend.exe
-    to: backend/SprintLabBackend.exe
-  # FFmpeg WASM files outside the asar so fs.readFileSync can read them reliably
-  - from: frontend/public/ffmpeg
-    to: ffmpeg
-
 win:
   target:
     - target: nsis
       arch: [x64]
   icon: build/icons/win/icon.ico
+  extraResources:
+    - from: backend/dist/SprintLabBackend.exe
+      to: backend/SprintLabBackend.exe
 
 mac:
   target:
     - target: dmg
       arch: [x64, arm64]
   icon: build/icons/mac/icon.icns
+  extraResources:
+    - from: backend/dist/SprintLabBackend
+      to: backend/SprintLabBackend
 
 linux:
   target:
     - target: AppImage
       arch: [x64]
   icon: build/icon.png
+  extraResources:
+    - from: backend/dist/SprintLabBackend
+      to: backend/SprintLabBackend
 
 nsis:
   oneClick: false

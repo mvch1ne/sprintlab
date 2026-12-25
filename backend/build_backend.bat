@@ -14,4 +14,4 @@ pyinstaller SprintLabBackend.spec ^
   --noconfirm
 
 echo.
-echo Build complete: backend\dist\SprintLabBackend\SprintLabBackend.exe
+echo Build complete: backend\dist\SprintLabBackend.exe

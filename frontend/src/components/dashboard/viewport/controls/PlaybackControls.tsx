@@ -1,4 +1,4 @@
-import { useEffect, useCallback } from 'react';
+import { useCallback } from 'react';
 import {
   Play,
   Pause,
@@ -34,7 +34,6 @@ const speedLabel = (s: number) => SPEED_LABELS[s] ?? `${s}\u00d7`;
 interface PlaybackControlsProps {
   currentFrame: number;
   totalFrames: number;
-  fps: number;
   isPlaying: boolean;
   setIsPlaying: (v: boolean | ((p: boolean) => boolean)) => void;
   videoEnded: boolean;
@@ -47,14 +46,12 @@ interface PlaybackControlsProps {
 export function PlaybackControls({
   currentFrame,
   totalFrames,
-  fps,
   isPlaying,
   setIsPlaying,
   videoEnded,
   playbackRate,
   setPlaybackRate,
   onSeekToFrame,
-  disabled = false,
 }: PlaybackControlsProps) {
   const stepForward = useCallback(() => {
     setIsPlaying(false);
@@ -74,30 +71,6 @@ export function PlaybackControls({
     setIsPlaying(false);
     onSeekToFrame(totalFrames - 1);
   };
-
-  useEffect(() => {
-    if (disabled) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (['ArrowRight', 'ArrowLeft', ' '].includes(e.key)) e.preventDefault();
-      if (e.key === 'ArrowRight') stepForward();
-      if (e.key === 'ArrowLeft') stepBack();
-      if (e.key === ' ') {
-        if (videoEnded) {
-          onSeekToFrame(0);
-          setIsPlaying(true);
-        } else setIsPlaying((p) => !p);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [
-    stepForward,
-    stepBack,
-    setIsPlaying,
-    disabled,
-    videoEnded,
-    onSeekToFrame,
-  ]);
 
   return (
     <>

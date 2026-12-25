@@ -1,10 +1,6 @@
-fastapi
-uvicorn[standard]
-python-multipart
-rtmlib
-opencv-python-headless
-numpy
-pandas
-pytest
-pytest-asyncio
-httpx
+fastapi==0.135.1
+uvicorn[standard]==0.41.0
+python-multipart==0.0.22
+rtmlib==0.0.15
+opencv-python-headless==4.13.0.92
+numpy==1.26.4

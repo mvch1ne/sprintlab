@@ -1,5 +1,5 @@
 // ── CoM tab ────────────────────────────────────────────────────────────────────
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { Sparkline } from './Sparkline';
 import { SectionHead } from './SectionHead';
 import type { CoMSeries } from '../useSprintMetrics';
@@ -22,7 +22,7 @@ export function CoMTab({
   onSeekToFrame,
 }: {
   comSeries: CoMSeries;
-  com: { frame: number; x: number; y: number }[];
+  com: { frame: number; x: number | null; y: number | null }[];
   frame: number;
   fps: number;
   comEvents: { frame: number; comSite: { x: number; y: number } }[];
@@ -51,39 +51,59 @@ export function CoMTab({
   );
   const seekProp = onSeekToFrame ? handleSparkSeek : undefined;
 
-  // Manual overrides for crossing frames (null = use auto-detected value).
-  const [staticCrossingOverride, setStaticCrossingOverride] = useState<
-    number | null
-  >(null);
-  const [flyEntryOverride, setFlyEntryOverride] = useState<number | null>(null);
-  const [flyExitOverride, setFlyExitOverride] = useState<number | null>(null);
+  // Manual overrides for crossing frames, keyed by current marker geometry so
+  // moving/clearing markers or loading a new video resets overrides automatically.
+  const markerKey = `${n}|${sprintStart?.frame ?? ''}:${sprintStart?.site.x ?? ''}|${sprintFinish?.frame ?? ''}:${sprintFinish?.site.x ?? ''}`;
+  const [staticOverrideState, setStaticOverrideState] = useState<{ key: string; value: number } | null>(null);
+  const [flyEntryOverrideState, setFlyEntryOverrideState] = useState<{ key: string; value: number } | null>(null);
+  const [flyExitOverrideState, setFlyExitOverrideState] = useState<{ key: string; value: number } | null>(null);
+
+  const staticCrossingOverride =
+    staticOverrideState?.key === markerKey ? staticOverrideState.value : null;
+  const flyEntryOverride =
+    flyEntryOverrideState?.key === markerKey ? flyEntryOverrideState.value : null;
+  const flyExitOverride =
+    flyExitOverrideState?.key === markerKey ? flyExitOverrideState.value : null;
+
+  const setStaticCrossingOverride = (value: number | null) =>
+    setStaticOverrideState(value === null ? null : { key: markerKey, value });
+  const setFlyEntryOverride = (value: number | null) =>
+    setFlyEntryOverrideState(value === null ? null : { key: markerKey, value });
+  const setFlyExitOverride = (value: number | null) =>
+    setFlyExitOverrideState(value === null ? null : { key: markerKey, value });
 
   // Sprint direction drives all sign conventions here.
   // Inferred from marker geometry when markers are placed (with user confirmation); overridable via header toggle.
   const movingPositive = sprintDirection === 'ltr';
 
-  // Dismiss-able RTL confirmation banner state (resets when direction changes).
-  const [rtlBannerDismissed, setRtlBannerDismissed] = useState(false);
-  useEffect(() => { setRtlBannerDismissed(false); }, [sprintDirection]);
+  // Dismiss-able RTL confirmation banner state (auto-resets if direction changes away from RTL).
+  const [dismissedDir, setDismissedDir] = useState<'ltr' | 'rtl' | null>(null);
+  const rtlBannerDismissed = dismissedDir === sprintDirection;
 
   /**
    * Find the fractional frame at which com.x (raw pose pixels — the same
    * coordinates used to draw the marker on screen) crosses markerX.
-   * Handles both rightward (increasing x) and leftward (decreasing x) motion.
-   * Uses linear interpolation for sub-frame precision.
+   * Skips dropped pose frames (null) so missing detections never cause false crossings.
    */
   const findCrossing = (markerX: number, startFrom = 0): number | null => {
-    for (let fi = Math.max(1, startFrom); fi < com.length; fi++) {
-      const prev = com[fi - 1].x;
-      const curr = com[fi].x;
-      const crosses = movingPositive
-        ? prev < markerX && curr >= markerX
-        : prev > markerX && curr <= markerX;
-      if (crosses) {
-        const frac = Math.abs((markerX - prev) / (curr - prev));
-        return fi - 1 + frac;
+    let lastFi: number | null = null;
+    let lastX: number | null = null;
+    for (let fi = Math.max(0, startFrom); fi < com.length; fi++) {
+      const curr = com[fi]?.x ?? null;
+      if (curr === null) continue;
+      if (lastX !== null && lastFi !== null) {
+        const crosses = movingPositive
+          ? lastX < markerX && curr >= markerX
+          : lastX > markerX && curr <= markerX;
+        if (crosses) {
+          const denom = curr - lastX;
+          const frac = denom !== 0 ? (markerX - lastX) / denom : 0;
+          return lastFi + frac * (fi - lastFi);
+        }
       }
-      if (curr === markerX) return fi;
+      if (curr === markerX && lastFi !== null) return fi;
+      lastFi = fi;
+      lastX = curr;
     }
     return null;
   };
@@ -310,7 +330,7 @@ export function CoMTab({
           <div className="px-3 py-1.5 border-b border-amber-500/30 bg-amber-500/10 flex items-center gap-2">
             <span className="text-xs font-mono text-amber-400 flex-1">← Right-to-left sprint detected</span>
             <button
-              onClick={() => setRtlBannerDismissed(true)}
+              onClick={() => setDismissedDir(sprintDirection)}
               className="text-xs text-zinc-500 hover:text-amber-300 transition-colors cursor-pointer"
             >
               ✓ Ok
@@ -336,7 +356,7 @@ export function CoMTab({
                 value={Math.round(reactionTime * 1000)}
                 onChange={(e) =>
                   setReactionTime(
-                    Math.max(0, Math.min(500, Number(e.target.value))) / 1000,
+                    Math.max(0, Math.min(1000, Number(e.target.value))) / 1000,
                   )
                 }
                 className="w-12 text-xs font-mono bg-zinc-900 border border-zinc-700 rounded-sm px-1 py-0.5 text-violet-300 tabular-nums text-center"
@@ -516,7 +536,7 @@ export function CoMTab({
           <div className="px-3 py-1.5 border-b border-amber-500/30 bg-amber-500/10 flex items-center gap-2">
             <span className="text-xs font-mono text-amber-400 flex-1">← Right-to-left sprint detected</span>
             <button
-              onClick={() => setRtlBannerDismissed(true)}
+              onClick={() => setDismissedDir(sprintDirection)}
               className="text-xs text-zinc-500 hover:text-amber-300 transition-colors cursor-pointer"
             >
               ✓ Ok
@@ -581,7 +601,7 @@ export function CoMTab({
                   color="#f97316"
                   height={30}
                   playheadPct={headPct}
-                  onSeek={seekProp ? (i) => seekProp(i + zf0) : undefined}
+                  onSeek={onSeekToFrame ? (i) => onSeekToFrame(i + zf0) : undefined}
                   unit=" m/s"
                   precision={2}
                 />

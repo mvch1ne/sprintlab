@@ -6,10 +6,11 @@ import { StatusProvider } from '../dashboard/viewport/StatusBar/StatusContext';
 import { VideoProvider } from '../dashboard/VideoContext';
 import { PoseProvider } from '../dashboard/PoseContext';
 import { UIProvider } from '../dashboard/UIContext';
-import { CommandProvider, useCommands } from '../dashboard/CommandContext';
+import { useCommands } from '../dashboard/CommandContext';
 import { CommandPalette } from '../dashboard/CommandPalette';
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts';
 import { StatusBar } from '../dashboard/viewport/StatusBar/StatusBar';
+import { ErrorBoundary } from './ErrorBoundary';
 import {
   Tooltip,
   TooltipContent,
@@ -25,17 +26,15 @@ const COLLAPSED_WIDTH = 20; // px — slim strip
 export const Dashboard = () => {
   return (
     <UIProvider>
-    <VideoProvider>
-      <PoseProvider>
-        <CommandProvider>
+      <VideoProvider>
+        <PoseProvider>
           <StatusProvider>
             <TooltipProvider delayDuration={400}>
               <DashboardInner />
             </TooltipProvider>
           </StatusProvider>
-        </CommandProvider>
-      </PoseProvider>
-    </VideoProvider>
+        </PoseProvider>
+      </VideoProvider>
     </UIProvider>
   );
 };
@@ -50,11 +49,16 @@ const DashboardInner = () => {
   const dragStartX = useRef(0);
   const dragStartWidth = useRef(0);
 
-  // Register telemetry toggle into command registry
+  // Register telemetry & palette toggles into command registry
   const cmds = useCommands();
   useEffect(() => {
-    return cmds.register('toggle-telemetry', () => setTelemetryOpen((v) => !v));
-  });
+    const unsubTel = cmds.register('toggle-telemetry', () => setTelemetryOpen((v) => !v));
+    const unsubPal = cmds.register('toggle-palette', () => setPaletteOpen((v) => !v));
+    return () => {
+      unsubTel();
+      unsubPal();
+    };
+  }, [cmds]);
 
   // Global keyboard shortcuts
   useKeyboardShortcuts(useCallback(() => setPaletteOpen((v) => !v), []));
@@ -178,7 +182,9 @@ const DashboardInner = () => {
 
           {/* Viewport — always mounted, takes remaining space */}
           <div className="flex-1 min-w-0 h-full">
-            <Viewport />
+            <ErrorBoundary label="Viewport">
+              <Viewport />
+            </ErrorBoundary>
           </div>
         </div>
         {/* end main row */}

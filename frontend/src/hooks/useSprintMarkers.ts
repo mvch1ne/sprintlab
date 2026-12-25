@@ -1,6 +1,11 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import type { ManualContact, SprintMarker } from '../components/dashboard/viewport/PoseEngine/PoseOverlay';
-import type { GroundContactEvent, SprintMetrics } from '../components/dashboard/useSprintMetrics';
+import {
+  recomputeStepMetrics,
+  type GroundContactEvent,
+  type ScaleOps,
+  type SprintMetrics,
+} from '../components/dashboard/useSprintMetrics';
 import type { CalibrationData } from '../components/dashboard/viewport/CalibrationAndMeasurements/CalibrationOverlay';
 
 export type { ManualContact, SprintMarker };
@@ -15,8 +20,10 @@ export function useSprintMarkers(opts: {
   calibration: CalibrationData | null;
   poseFrameW: number;
   sprintStart: SprintMarker | null;
+  com?: { frame: number; x: number | null; y: number | null }[];
+  flipH?: boolean;
 }) {
-  const { metrics, fps, calibration, poseFrameW, sprintStart } = opts;
+  const { metrics, fps, calibration, poseFrameW, sprintStart, com, flipH = false } = opts;
 
   const [manualContacts, setManualContacts] = useState<ManualContact[]>([]);
   const [deletedContactIds, setDeletedContactIds] = useState<Set<string>>(new Set());
@@ -36,12 +43,41 @@ export function useSprintMarkers(opts: {
     const autoEvents = (metrics?.groundContacts ?? []).filter(
       (c) => !c.id || !deletedContactIds.has(c.id),
     );
-    if (manualContacts.length === 0 && deletedContactIds.size === 0)
+    if (
+      manualContacts.length === 0 &&
+      deletedContactIds.size === 0 &&
+      sprintStart === null
+    ) {
       return autoEvents;
+    }
+
+    const scaleOps: ScaleOps =
+      calibration && poseFrameW > 0
+        ? {
+            h: (dx: number) =>
+              ((Math.abs(dx) / poseFrameW) * calibration.aspectRatio) /
+              calibration.pixelsPerMeter,
+            hSigned: (dx: number) =>
+              ((dx / poseFrameW) * calibration.aspectRatio) /
+              calibration.pixelsPerMeter,
+            xy: (dx: number, dy: number) =>
+              ((Math.hypot(dx, dy) / poseFrameW) * calibration.aspectRatio) /
+              calibration.pixelsPerMeter,
+          }
+        : null;
 
     const contactDurationFrames = Math.max(1, Math.round(0.08 * fps));
     const manualEvents: GroundContactEvent[] = manualContacts.map((m) => {
       const lift = m.liftFrame ?? m.contactFrame + contactDurationFrames;
+      const comPt = com?.[m.contactFrame];
+      const hasCom = comPt != null && comPt.x !== null && comPt.y !== null;
+      const comAtContact = hasCom
+        ? { x: comPt.x!, y: comPt.y! }
+        : { x: 0, y: 0 };
+      const comDistance: number | null =
+        hasCom && scaleOps
+          ? scaleOps.hSigned((m.contactSite.x - comPt.x!) * (flipH ? -1 : 1))
+          : null;
       return {
         id: m.id,
         isManual: true,
@@ -51,55 +87,20 @@ export function useSprintMarkers(opts: {
         contactTime: (lift - m.contactFrame) / fps,
         flightTimeBefore: 0,
         contactSite: m.contactSite,
-        comAtContact: { x: 0, y: 0 },
-        comDistance: 0,
+        comAtContact,
+        comDistance,
         stepLength: null,
         stepFrequency: null,
       };
     });
 
-    const all = [...autoEvents, ...manualEvents].sort(
-      (a, b) => a.contactFrame - b.contactFrame,
+    return recomputeStepMetrics(
+      [...autoEvents, ...manualEvents],
+      fps,
+      scaleOps,
+      sprintStart?.site.x ?? null,
     );
-
-    // Re-scale helper (horizontal step length only)
-    const hScale =
-      calibration && poseFrameW > 0
-        ? (dx: number) =>
-            ((Math.abs(dx) / poseFrameW) * calibration.aspectRatio) /
-            calibration.pixelsPerMeter
-        : null;
-
-    return all.map((c, i) => {
-      const contactTime = (c.liftFrame - c.contactFrame) / fps;
-      if (i === 0) {
-        const startLineX = sprintStart?.site.x ?? null;
-        const firstStepLength =
-          startLineX !== null && hScale
-            ? hScale(Math.abs(c.contactSite.x - startLineX))
-            : null;
-        return {
-          ...c,
-          contactTime,
-          stepLength: firstStepLength,
-          stepFrequency: null,
-          flightTimeBefore: 0,
-        };
-      }
-      const prev = all[i - 1];
-      const dx = Math.abs(c.contactSite.x - prev.contactSite.x);
-      return {
-        ...c,
-        contactTime,
-        stepLength: hScale ? hScale(dx) : null,
-        stepFrequency:
-          c.contactFrame > prev.contactFrame
-            ? 1 / ((c.contactFrame - prev.contactFrame) / fps)
-            : null,
-        flightTimeBefore: Math.max(0, (c.contactFrame - prev.liftFrame) / fps),
-      };
-    });
-  }, [metrics, manualContacts, deletedContactIds, fps, calibration, poseFrameW, sprintStart]);
+  }, [metrics, manualContacts, deletedContactIds, fps, calibration, poseFrameW, sprintStart, com, flipH]);
 
   useEffect(() => {
     mergedContactsRef.current = mergedContacts;
@@ -108,7 +109,13 @@ export function useSprintMarkers(opts: {
   // Metrics with merged contacts
   const metricsWithMerged = useMemo(() => {
     if (!metrics) return null;
-    if (manualContacts.length === 0 && deletedContactIds.size === 0) return metrics;
+    if (
+      manualContacts.length === 0 &&
+      deletedContactIds.size === 0 &&
+      sprintStart === null
+    ) {
+      return metrics;
+    }
     const gc = mergedContacts;
     const _avg = (arr: number[]) =>
       arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
@@ -126,11 +133,11 @@ export function useSprintMarkers(opts: {
         return sf.length ? _avg(sf) : null;
       })(),
       avgComDistance: (() => {
-        const cd = gc.filter((c) => c.comDistance !== 0).map((c) => c.comDistance);
+        const cd = gc.flatMap((c) => (c.comDistance !== null ? [c.comDistance] : []));
         return cd.length ? _avg(cd) : null;
       })(),
     };
-  }, [metrics, manualContacts.length, deletedContactIds.size, mergedContacts]);
+  }, [metrics, manualContacts.length, deletedContactIds.size, sprintStart, mergedContacts]);
 
   // Stable delete handler
   const deleteContact = useCallback((id: string) => {

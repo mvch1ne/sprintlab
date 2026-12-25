@@ -1,4 +1,4 @@
-import { useRef, useState, useCallback } from 'react';
+import { useRef, useState, useCallback, useEffect } from 'react';
 import { fetchFile } from '@ffmpeg/util';
 import { getFFmpeg } from './useFFmpeg';
 import type { CropRect, TrimPoints } from '../TrimAndCrop/TrimCropPanel';
@@ -13,6 +13,7 @@ interface UseExportOptions {
   fps: number;
   trimPoints: TrimPoints;
   cropRect: CropRect | null;
+  flipH: boolean;
   title: string;
 }
 
@@ -27,7 +28,7 @@ interface UseExportReturn {
   ) => void;
 }
 
-// Format seconds as HH:MM:SS.mmm for ffmpeg -ss / -to
+// Format seconds as HH:MM:SS.mmm for ffmpeg -ss / -t
 function toTimecode(secs: number): string {
   const h = Math.floor(secs / 3600);
   const m = Math.floor((secs % 3600) / 60);
@@ -43,6 +44,7 @@ export function useExport({
   fps,
   trimPoints,
   cropRect,
+  flipH,
   title,
 }: UseExportOptions): UseExportReturn {
   const [exportStatus, setExportStatus] = useState<ExportStatus>('idle');
@@ -56,16 +58,20 @@ export function useExport({
     fps,
     trimPoints,
     cropRect,
+    flipH,
     title,
   });
-  optsRef.current = {
-    videoWidth,
-    videoHeight,
-    fps,
-    trimPoints,
-    cropRect,
-    title,
-  };
+  useEffect(() => {
+    optsRef.current = {
+      videoWidth,
+      videoHeight,
+      fps,
+      trimPoints,
+      cropRect,
+      flipH,
+      title,
+    };
+  }, [videoWidth, videoHeight, fps, trimPoints, cropRect, flipH, title]);
 
   const startExport = useCallback(
     async (
@@ -73,7 +79,7 @@ export function useExport({
       onReplace: (url: string, w: number, h: number) => void,
     ) => {
       const videoEl = videoElRef.current;
-      const { videoWidth, videoHeight, cropRect, trimPoints, title } =
+      const { videoWidth, videoHeight, cropRect, trimPoints, flipH, title } =
         optsRef.current;
       if (!videoEl || videoWidth === 0 || videoHeight === 0) return;
 
@@ -84,16 +90,18 @@ export function useExport({
       setExportStatus('loading');
       setExportProgress(0);
 
+      let ffmpegRef: Awaited<ReturnType<typeof getFFmpeg>> | null = null;
+      const onProgress = ({ progress }: { progress: number }) => {
+        setExportProgress(Math.min(0.98, Math.max(0, progress)));
+      };
+
       try {
         // Load ffmpeg (cached after first call)
         const ffmpeg = await getFFmpeg();
+        ffmpegRef = ffmpeg;
 
         setExportStatus('running');
-
-        // Wire up progress — ffmpeg emits 0-1 ratio
-        ffmpeg.on('progress', ({ progress }) => {
-          setExportProgress(Math.min(0.98, progress));
-        });
+        ffmpeg.on('progress', onProgress);
 
         // Write the source video into ffmpeg's virtual FS
         await ffmpeg.writeFile('input.mp4', await fetchFile(videoEl.src));
@@ -109,26 +117,26 @@ export function useExport({
           : videoHeight;
 
         // Ensure even dimensions (required by libx264)
-        const outW = cropW % 2 === 0 ? cropW : cropW - 1;
-        const outH = cropH % 2 === 0 ? cropH : cropH - 1;
+        const outW = Math.max(2, cropW % 2 === 0 ? cropW : cropW - 1);
+        const outH = Math.max(2, cropH % 2 === 0 ? cropH : cropH - 1);
 
-        const vf = cropRect
-          ? `crop=${outW}:${outH}:${cropX}:${cropY}`
-          : undefined;
+        const filters: string[] = [];
+        if (cropRect) filters.push(`crop=${outW}:${outH}:${cropX}:${cropY}`);
+        if (flipH) filters.push('hflip');
+        const needsReencode = filters.length > 0;
 
         const args = [
           '-ss',
           toTimecode(trimPoints.inPoint),
-          '-to',
-          toTimecode(trimPoints.outPoint),
           '-i',
           'input.mp4',
-          ...(vf ? ['-vf', vf] : []),
-          // Stream copy when no crop — near-instant, no re-encode
-          // Re-encode only when cropping (can't stream-copy with -vf)
+          '-t',
+          trimDuration.toFixed(3),
+          ...(needsReencode ? ['-vf', filters.join(',')] : []),
+          // Stream copy when no filters — near-instant, no re-encode
           '-c:v',
-          cropRect ? 'libx264' : 'copy',
-          ...(cropRect ? ['-preset', 'ultrafast', '-crf', '18'] : []),
+          needsReencode ? 'libx264' : 'copy',
+          ...(needsReencode ? ['-preset', 'ultrafast', '-crf', '18'] : []),
           '-c:a',
           'aac',
           '-b:a',
@@ -141,13 +149,12 @@ export function useExport({
         await ffmpeg.exec(args);
 
         const data = await ffmpeg.readFile('output.mp4');
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const blob = new Blob([data as any], { type: 'video/mp4' });
+        const bytes =
+          typeof data === 'string'
+            ? new TextEncoder().encode(data)
+            : new Uint8Array(data);
+        const blob = new Blob([bytes], { type: 'video/mp4' });
         const url = URL.createObjectURL(blob);
-
-        // Clean up virtual FS
-        await ffmpeg.deleteFile('input.mp4');
-        await ffmpeg.deleteFile('output.mp4');
 
         setLastExportUrl(url);
         setLastExportTitle(title);
@@ -169,6 +176,11 @@ export function useExport({
         console.error('Export error', err);
         setExportStatus('error');
       } finally {
+        if (ffmpegRef) {
+          ffmpegRef.off('progress', onProgress);
+          await ffmpegRef.deleteFile('input.mp4').catch(() => {});
+          await ffmpegRef.deleteFile('output.mp4').catch(() => {});
+        }
         exportingRef.current = false;
       }
     },

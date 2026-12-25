@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import {
+  screenToVideoNorm,
+  videoNormToScreen,
+  type ViewportTransform,
+} from '@/lib/viewportCoords';
 
 export interface CalibrationData {
   pixelsPerMeter: number;
-  lineStart: { x: number; y: number }; // normalized 0-1
+  lineStart: { x: number; y: number }; // normalized 0-1 within video frame
   lineEnd: { x: number; y: number };
   realMeters: number;
   aspectRatio: number; // videoWidth / videoHeight, stored so measurements can use same ratio
@@ -12,7 +17,7 @@ export interface CalibrationData {
 
 interface Props {
   active: boolean;
-  transform: { scale: number; x: number; y: number };
+  transform: ViewportTransform;
   videoWidth: number;
   videoHeight: number;
   existingCalibration: CalibrationData | null;
@@ -42,45 +47,42 @@ export const CalibrationOverlay = ({
     null,
   );
   const [distanceInput, setDistanceInput] = useState('');
+  const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const inputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ro = new ResizeObserver(() => {
+      setCanvasSize({ w: canvas.offsetWidth, h: canvas.offsetHeight });
+    });
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
+
   // Convert screen click → normalized video-space coords (0-1),
-  // accounting for the zoom/pan transform on the layer stack
+  // accounting for letterboxing, flipH, and zoom/pan transform.
   const screenToNorm = useCallback(
     (e: React.MouseEvent): { x: number; y: number } => {
       const rect = canvasRef.current!.getBoundingClientRect();
-      // Position within the canvas element
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const w = rect.width;
-      const h = rect.height;
-      // Invert the CSS transform: translate then scale from center
-      const cx = w / 2;
-      const cy = h / 2;
-      const nx = ((sx - cx - transform.x) / transform.scale + cx) / w;
-      const ny = ((sy - cy - transform.y) / transform.scale + cy) / h;
-      const fx = flipH ? 1 - nx : nx;
-      return {
-        x: Math.max(0, Math.min(1, fx)),
-        y: Math.max(0, Math.min(1, ny)),
-      };
+      return screenToVideoNorm(
+        e.clientX - rect.left,
+        e.clientY - rect.top,
+        rect.width,
+        rect.height,
+        videoWidth,
+        videoHeight,
+        transform,
+        flipH,
+      );
     },
-    [transform, flipH],
+    [transform, videoWidth, videoHeight, flipH],
   );
 
   const normToCanvas = useCallback(
-    (pt: { x: number; y: number }, w: number, h: number) => {
-      // Norm → video-space → apply transform → canvas pixels
-      const cx = w / 2;
-      const cy = h / 2;
-      const vx = pt.x * w;
-      const vy = pt.y * h;
-      return {
-        x: (vx - cx) * transform.scale + cx + transform.x,
-        y: (vy - cy) * transform.scale + cy + transform.y,
-      };
-    },
-    [transform],
+    (pt: { x: number; y: number }, w: number, h: number) =>
+      videoNormToScreen(pt, w, h, videoWidth, videoHeight, transform, flipH),
+    [transform, videoWidth, videoHeight, flipH],
   );
 
   // Draw loop
@@ -91,8 +93,6 @@ export const CalibrationOverlay = ({
     const w = (canvas.width = canvas.offsetWidth);
     const h = (canvas.height = canvas.offsetHeight);
     ctx.clearRect(0, 0, w, h);
-
-    if (!active) return;
 
     const drawPoint = (pt: { x: number; y: number }, color: string) => {
       const { x, y } = normToCanvas(pt, w, h);
@@ -120,6 +120,17 @@ export const CalibrationOverlay = ({
       ctx.stroke();
       ctx.setLineDash([]);
     };
+
+    if (!active) {
+      if (existingCalibration) {
+        ctx.globalAlpha = 0.5;
+        drawLine(existingCalibration.lineStart, existingCalibration.lineEnd);
+        drawPoint(existingCalibration.lineStart, '#38bdf8');
+        drawPoint(existingCalibration.lineEnd, '#38bdf8');
+        ctx.globalAlpha = 1;
+      }
+      return;
+    }
 
     // Draw existing calibration faintly if present
     if (existingCalibration && !pointA) {
@@ -202,6 +213,7 @@ export const CalibrationOverlay = ({
     transform,
     normToCanvas,
     existingCalibration,
+    canvasSize,
   ]);
 
   const handleClick = useCallback(

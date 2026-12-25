@@ -23,6 +23,7 @@ interface ControlPanelProps {
   onSeekToFrame: (frame: number) => void;
   startFrame: number | null;
   onSetStartFrame: () => void;
+  onConfirmProposedStart?: () => void;
   onClearStartFrame: () => void;
   calibration: CalibrationData | null;
   onStartCalibration: () => void;
@@ -68,6 +69,7 @@ export function ControlPanel({
   onSeekToFrame,
   startFrame,
   onSetStartFrame,
+  onConfirmProposedStart,
   onClearStartFrame,
   calibration,
   onStartCalibration,
@@ -142,6 +144,7 @@ export function ControlPanel({
               startFrame={startFrame}
               proposedStartFrame={proposedStartFrame}
               onSetStartFrame={onSetStartFrame}
+              onConfirmProposedStart={onConfirmProposedStart}
               onClearStartFrame={onClearStartFrame}
             />
           </div>
@@ -171,7 +174,6 @@ export function ControlPanel({
             <PlaybackControls
               currentFrame={currentFrame}
               totalFrames={totalFrames}
-              fps={fps}
               isPlaying={isPlaying}
               setIsPlaying={setIsPlaying}
               videoEnded={videoEnded}

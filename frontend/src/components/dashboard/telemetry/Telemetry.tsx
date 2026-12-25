@@ -1,7 +1,7 @@
 // ─── Telemetry Panel ──────────────────────────────────────────────────────────
 // Reads all state from VideoContext and PoseContext — no props needed.
 import { useState } from 'react';
-import { useVideoContext } from '../VideoContext';
+import { useVideoContext, useCurrentFrame } from '../VideoContext';
 import { usePose } from '../PoseContext';
 import { SectionHead } from './SectionHead';
 import { JointRow } from './JointRow';
@@ -20,8 +20,8 @@ const TABS: { key: Tab; label: string }[] = [
 
 // ── Main component ─────────────────────────────────────────────────────────────
 export const Telemetry = () => {
+  const currentFrame = useCurrentFrame();
   const {
-    currentFrame,
     fps,
     calibration,
     metrics,

@@ -1,5 +1,5 @@
 // ── Ground contact table ───────────────────────────────────────────────────────
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { SectionHead } from './SectionHead';
 import type { GroundContactEvent } from '../useSprintMetrics';
 
@@ -68,26 +68,17 @@ export function ContactsTab({
           ['Flight avg', `${lFT.toFixed(0)}ms`, `${rFT.toFixed(0)}ms`],
           ['Steps', String(lContacts.length), String(rContacts.length)],
         ].map(([k, l, r]) => (
-          <>
-            <div
-              key={k + '-k'}
-              className="px-3 py-1 border-b border-r border-zinc-100 dark:border-zinc-800/60 text-zinc-500"
-            >
+          <Fragment key={k}>
+            <div className="px-3 py-1 border-b border-r border-zinc-100 dark:border-zinc-800/60 text-zinc-500">
               {k}
             </div>
-            <div
-              key={k + '-l'}
-              className="px-3 py-1 border-b border-r border-zinc-100 dark:border-zinc-800/60 tabular-nums"
-            >
+            <div className="px-3 py-1 border-b border-r border-zinc-100 dark:border-zinc-800/60 tabular-nums">
               {l}
             </div>
-            <div
-              key={k + '-r'}
-              className="px-3 py-1 border-b border-zinc-100 dark:border-zinc-800/60 tabular-nums"
-            >
+            <div className="px-3 py-1 border-b border-zinc-100 dark:border-zinc-800/60 tabular-nums">
               {r}
             </div>
-          </>
+          </Fragment>
         ))}
       </div>
 
@@ -123,7 +114,7 @@ export function ContactsTab({
               const color = c.foot === 'left' ? L : R;
               return (
                 <tr
-                  key={i}
+                  key={c.id ?? i}
                   className="border-b border-zinc-100 dark:border-zinc-800/40 hover:bg-zinc-50 dark:hover:bg-zinc-900/50"
                 >
                   <td className="px-1.5 py-0.5 text-zinc-400 tabular-nums">
@@ -151,7 +142,7 @@ export function ContactsTab({
                         }
                         onBlur={() => {
                           const n = parseInt(editing.value, 10);
-                          if (!isNaN(n) && n >= 0)
+                          if (!isNaN(n) && n >= 0 && n < c.liftFrame)
                             onEdit(c.id!, n, c.liftFrame);
                           setEditing(null);
                         }}
@@ -252,7 +243,7 @@ export function ContactsTab({
                       : '—'}
                   </td>
                   <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
-                    {c.comDistance !== 0
+                    {c.comDistance !== null
                       ? `${c.comDistance > 0 ? '+' : ''}${c.comDistance.toFixed(calibrated ? 2 : 0)}${unit}`
                       : '—'}
                   </td>

@@ -1,15 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useStatus } from './StatusContext';
 
-let blinkInjected = false;
-function injectBlink() {
-  if (blinkInjected || typeof document === 'undefined') return;
-  blinkInjected = true;
-  const s = document.createElement('style');
-  s.textContent = `@keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }`;
-  document.head.appendChild(s);
-}
-
 const Cursor = () => (
   <span className="inline-block w-1.25 h-2.25 bg-sky-400 ml-0.5 align-middle animate-[blink_1s_step-end_infinite]" />
 );
@@ -22,23 +13,32 @@ const accentClass: Record<string, string> = {
   red: 'text-red-600 dark:text-red-400',
 };
 
-export const StatusBar = () => {
-  injectBlink();
-  const { segments } = useStatus();
-  const [, forceUpdate] = useState(0);
-
-  useEffect(() => {
-    const id = setInterval(() => forceUpdate((n) => n + 1), 1000);
-    return () => clearInterval(id);
-  }, []);
-
-  const now = new Date();
-  const timeStr = now.toLocaleTimeString('en-US', {
+const formatNow = () =>
+  new Date().toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
     hour12: false,
   });
+
+/** Isolated clock so its 1s interval doesn't re-render the rest of StatusBar. */
+const ClockReadout = () => {
+  const [timeStr, setTimeStr] = useState(formatNow);
+
+  useEffect(() => {
+    const id = setInterval(() => setTimeStr(formatNow()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  return (
+    <span className="text-zinc-400 dark:text-zinc-500 tabular-nums">
+      {timeStr}
+    </span>
+  );
+};
+
+export const StatusBar = () => {
+  const { segments } = useStatus();
 
   return (
     <footer
@@ -87,9 +87,7 @@ export const StatusBar = () => {
 
       <div className="flex items-center gap-2 shrink-0 ml-3">
         <span className="text-zinc-300 dark:text-zinc-700">·</span>
-        <span className="text-zinc-400 dark:text-zinc-500 tabular-nums">
-          {timeStr}
-        </span>
+        <ClockReadout />
       </div>
     </footer>
   );

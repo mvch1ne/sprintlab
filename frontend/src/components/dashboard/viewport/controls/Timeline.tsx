@@ -11,7 +11,6 @@ import {
   useEffect,
   useMemo,
   type PointerEvent as RPointerEvent,
-  type WheelEvent as RWheelEvent,
 } from 'react';
 import { useVideoContext } from '../../VideoContext';
 import type { GroundContactEvent } from '../../useSprintMetrics';
@@ -72,7 +71,6 @@ export function Timeline({
   const { metrics, comEvents, showCoMEvents, sprintStart, sprintFinish } =
     useVideoContext();
   const contacts: GroundContactEvent[] = metrics?.groundContacts ?? [];
-  const speedData: number[] = metrics?.comSeries?.speed ?? [];
   const events = showCoMEvents ? comEvents : [];
 
   // ── Measure container ───────────────────────────────────────────────────
@@ -101,37 +99,61 @@ export function Timeline({
     [viewStart, visibleFrames, width],
   );
 
-  // ── Zoom handler (wheel) ──────────────────────────────────────────────
-  const handleWheel = useCallback(
-    (e: RWheelEvent) => {
-      if (disabled || maxFrame === 0) return;
+  // ── Zoom handler (native non-passive wheel listener) ──────────────────
+  const wheelStateRef = useRef({
+    disabled,
+    maxFrame,
+    zoom,
+    viewStart,
+    visibleFrames,
+    width,
+    maxPan,
+  });
+  useEffect(() => {
+    wheelStateRef.current = {
+      disabled,
+      maxFrame,
+      zoom,
+      viewStart,
+      visibleFrames,
+      width,
+      maxPan,
+    };
+  }, [disabled, maxFrame, zoom, viewStart, visibleFrames, width, maxPan]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      const s = wheelStateRef.current;
+      if (s.disabled || s.maxFrame === 0) return;
       e.preventDefault();
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return;
+      const rect = el.getBoundingClientRect();
 
       if (e.shiftKey) {
         // Shift+wheel → pan
-        const panDelta = (e.deltaY / width) * visibleFrames * 0.3;
+        const panDelta = (e.deltaY / s.width) * s.visibleFrames * 0.3;
         setPan((prev) => {
-          if (maxPan === 0) return 0;
-          return Math.max(0, Math.min(1, prev + panDelta / maxPan));
+          if (s.maxPan === 0) return 0;
+          return Math.max(0, Math.min(1, prev + panDelta / s.maxPan));
         });
       } else {
         // Wheel → zoom centred on cursor
         const cursorFrac = (e.clientX - rect.left) / rect.width;
-        const cursorFrame = viewStart + cursorFrac * visibleFrames;
+        const cursorFrame = s.viewStart + cursorFrac * s.visibleFrames;
         const factor = e.deltaY > 0 ? 0.85 : 1.18;
-        const newZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * factor));
-        const newVisible = maxFrame / newZoom;
+        const newZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, s.zoom * factor));
+        const newVisible = s.maxFrame / newZoom;
         // Keep cursor frame at same screen position
         const newStart = cursorFrame - cursorFrac * newVisible;
-        const newMaxPan = Math.max(0, maxFrame - newVisible);
+        const newMaxPan = Math.max(0, s.maxFrame - newVisible);
         setZoom(newZoom);
         setPan(newMaxPan > 0 ? Math.max(0, Math.min(1, newStart / newMaxPan)) : 0);
       }
-    },
-    [disabled, maxFrame, zoom, viewStart, visibleFrames, width, maxPan],
-  );
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   // ── Pointer handlers (seek + pan drag) ────────────────────────────────
   const handlePointerDown = useCallback(
@@ -191,15 +213,20 @@ export function Timeline({
   useEffect(() => {
     if (zoom <= 1 || maxFrame === 0) return;
     const margin = visibleFrames * 0.1;
+    let nextPan: number | null = null;
     if (currentFrame < viewStart + margin) {
       const target = Math.max(0, currentFrame - margin);
       const mp = Math.max(0, maxFrame - visibleFrames);
-      setPan(mp > 0 ? Math.max(0, target / mp) : 0);
+      nextPan = mp > 0 ? Math.max(0, target / mp) : 0;
     } else if (currentFrame > viewEnd - margin) {
       const target = currentFrame - visibleFrames + margin;
       const mp = Math.max(0, maxFrame - visibleFrames);
-      setPan(mp > 0 ? Math.min(1, target / mp) : 0);
+      nextPan = mp > 0 ? Math.min(1, target / mp) : 0;
     }
+    if (nextPan === null) return;
+    const targetPan = nextPan;
+    const raf = requestAnimationFrame(() => setPan(targetPan));
+    return () => cancelAnimationFrame(raf);
   }, [currentFrame, zoom, maxFrame, visibleFrames, viewStart, viewEnd]);
 
   // ── Tick marks ────────────────────────────────────────────────────────
@@ -223,7 +250,8 @@ export function Timeline({
 
   // ── Speed polyline ────────────────────────────────────────────────────
   const speedPath = useMemo(() => {
-    if (speedData.length < 2) return '';
+    const speedData = metrics?.comSeries?.speed;
+    if (!speedData || speedData.length < 2) return '';
     const n = speedData.length;
     const maxSpeed = Math.max(...speedData, 0.001);
     const points: string[] = [];
@@ -236,7 +264,7 @@ export function Timeline({
       points.push(`${x.toFixed(1)},${y.toFixed(1)}`);
     }
     return points.length > 1 ? `M${points.join('L')}` : '';
-  }, [speedData, viewStart, viewEnd, frameToX]);
+  }, [metrics?.comSeries?.speed, viewStart, viewEnd, frameToX]);
 
   // ── Playhead + markers ────────────────────────────────────────────────
   const playheadX = frameToX(currentFrame);
@@ -259,7 +287,6 @@ export function Timeline({
         ref={containerRef}
         className={`relative overflow-hidden rounded border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-900/60 cursor-crosshair ${disabled ? 'opacity-40 pointer-events-none' : ''}`}
         style={{ height: TOTAL_H }}
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

@@ -15,4 +15,4 @@ pyinstaller SprintLabBackend.spec \
   --noconfirm
 
 echo ""
-echo "✅ Binary at: backend/dist/SprintLabBackend/SprintLabBackend"
+echo "✅ Binary at: backend/dist/SprintLabBackend"

@@ -426,7 +426,7 @@ export const TrimCropPanel = ({
                 {lastExportUrl && exportMode === 'replace' && (
                   <a
                     href={lastExportUrl}
-                    download={`${lastExportTitle ?? 'clip'}_clip.webm`}
+                    download={`${lastExportTitle ?? 'clip'}_clip.mp4`}
                     className="w-full py-1.5 text-[11px] uppercase tracking-widest border border-zinc-600 text-zinc-400 hover:border-sky-500 hover:text-sky-400 transition-colors cursor-pointer rounded-sm text-center block"
                   >
                     Download copy

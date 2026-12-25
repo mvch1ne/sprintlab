@@ -11,6 +11,7 @@ interface SprintControlsProps {
   proposedStartFrame?: number | null;
   currentFrame: number;
   onSetStartFrame: () => void;
+  onConfirmProposedStart?: () => void;
   onClearStartFrame: () => void;
   poseReady?: boolean;
   showCoM?: boolean;
@@ -27,10 +28,11 @@ export function SprintStartRow({
   startFrame,
   proposedStartFrame = null,
   onSetStartFrame,
+  onConfirmProposedStart,
   onClearStartFrame,
 }: Pick<
   SprintControlsProps,
-  'startFrame' | 'proposedStartFrame' | 'onSetStartFrame' | 'onClearStartFrame'
+  'startFrame' | 'proposedStartFrame' | 'onSetStartFrame' | 'onConfirmProposedStart' | 'onClearStartFrame'
 >) {
   return (
     <div className="px-4 pb-0.5 flex items-center gap-2">
@@ -63,7 +65,7 @@ export function SprintStartRow({
         <>
           <span className="text-[9px] font-mono text-amber-400 tabular-nums">Frame {proposedStartFrame} proposed</span>
           <button
-            onClick={onSetStartFrame}
+            onClick={onConfirmProposedStart ?? onSetStartFrame}
             className="text-[9px] uppercase tracking-widest text-emerald-400 hover:text-emerald-300 cursor-pointer border border-emerald-500/40 px-1 rounded-sm"
           >
             Confirm

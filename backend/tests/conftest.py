@@ -62,6 +62,10 @@ class _FakePoseTracker:
 
     def __init__(self, *args, **kwargs):
         self._n = 133
+        self.reset_calls = 0
+
+    def reset(self):
+        self.reset_calls += 1
 
     def __call__(self, frame):
         n = self._n

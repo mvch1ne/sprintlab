@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectContacts } from '../useSprintMetrics';
+import { detectContacts, recomputeStepMetrics } from '../useSprintMetrics';
 import type { P2 } from '../sprintMath';
 
 const FPS = 30;
@@ -78,5 +78,61 @@ describe('detectContacts', () => {
     expect(events.length).toBeGreaterThan(0);
     // At contact frame 10: toe.x=50, com.x=0 → comDist = 50/100 = 0.5
     expect(events[0].comDistance).toBeCloseTo(0.5, 5);
+  });
+
+  it('returns null comDistance when uncalibrated and 0 when foot is directly under CoM', () => {
+    const ys = Array.from({ length: 30 }, (_, i) => (i >= 10 && i < 20 ? 0.9 : 0.1));
+    const pts = makeYSeries(ys);
+    const com = makeYSeries(Array(30).fill(0.5));
+    const uncal = detectContacts(pts, pts, FPS, 'left', com, [], null);
+    expect(uncal[0].comDistance).toBeNull();
+
+    const scaleOps = {
+      h: (dx: number) => Math.abs(dx) / 100,
+      hSigned: (dx: number) => dx / 100,
+      xy: (dx: number, dy: number) => Math.sqrt(dx * dx + dy * dy) / 100,
+    };
+    const aligned = detectContacts(pts, pts, FPS, 'left', com, [], scaleOps);
+    expect(aligned[0].comDistance).toBe(0);
+  });
+
+  it('recomputeStepMetrics computes alternating L/R step length, frequency, flight time, and startLineX', () => {
+    const scaleOps = {
+      h: (dx: number) => Math.abs(dx) / 100,
+      hSigned: (dx: number) => dx / 100,
+      xy: (dx: number, dy: number) => Math.sqrt(dx * dx + dy * dy) / 100,
+    };
+    // Left contacts at frames 10..15 (x=150) and 30..35 (x=550)
+    // Right contact at frames 20..25 (x=350)
+    const lYs = Array.from({ length: 50 }, (_, i) =>
+      (i >= 10 && i < 15) || (i >= 30 && i < 35) ? 0.9 : 0.1,
+    );
+    const rYs = Array.from({ length: 50 }, (_, i) =>
+      i >= 20 && i < 25 ? 0.9 : 0.1,
+    );
+    const lPts = lYs.map((y, i) => ({ x: i < 25 ? 150 : 550, y }));
+    const rPts = rYs.map((y) => ({ x: 350, y }));
+    const com = makeYSeries(Array(50).fill(0.5));
+
+    const leftC = detectContacts(lPts, lPts, FPS, 'left', com, [], scaleOps);
+    const rightC = detectContacts(rPts, rPts, FPS, 'right', com, [], scaleOps);
+    const merged = recomputeStepMetrics([...leftC, ...rightC], FPS, scaleOps, 50);
+
+    expect(merged.map((c) => `${c.foot}-${c.contactFrame}`)).toEqual([
+      'left-10',
+      'right-20',
+      'left-30',
+    ]);
+    // Step 1 uses startLineX = 50 -> (150 - 50) / 100 = 1.0 m
+    expect(merged[0].stepLength).toBeCloseTo(1.0, 5);
+    expect(merged[0].flightTimeBefore).toBe(0);
+    // Step 2 (right at f20, x=350) vs Step 1 (left lift f15, x=150)
+    expect(merged[1].stepLength).toBeCloseTo(2.0, 5);
+    expect(merged[1].stepFrequency).toBeCloseTo(FPS / 10, 5);
+    expect(merged[1].flightTimeBefore).toBeCloseTo(5 / FPS, 5);
+    // Step 3 (left at f30, x=550) vs Step 2 (right lift f25, x=350)
+    expect(merged[2].stepLength).toBeCloseTo(2.0, 5);
+    expect(merged[2].stepFrequency).toBeCloseTo(FPS / 10, 5);
+    expect(merged[2].flightTimeBefore).toBeCloseTo(5 / FPS, 5);
   });
 });

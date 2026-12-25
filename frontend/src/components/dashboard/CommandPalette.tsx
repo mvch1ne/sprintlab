@@ -1,7 +1,7 @@
 // ─── Command Palette (Ctrl+K) ───────────────────────────────────────────────
 // Searchable action palette powered by cmdk. Reads actions from CommandContext
 // plus UIContext/VideoContext for stage navigation and playback.
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { Command } from 'cmdk';
 import {
   Play, SkipForward, SkipBack, ChevronsRight, ChevronsLeft,
@@ -9,7 +9,7 @@ import {
   Flag, RotateCcw, Upload, PanelLeftOpen,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useUI, STAGES, STAGE_ACCENT, type Stage } from './UIContext';
+import { useUI, STAGES, type Stage } from './UIContext';
 import { useVideoContext } from './VideoContext';
 import { useCommands } from './CommandContext';
 
@@ -47,13 +47,19 @@ export function CommandPalette({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [search, setSearch] = useState('');
-  const { stage, setStage, hasVideo } = useUI();
-  const { seekToFrame, totalFrames, currentFrame } = useVideoContext();
-  const cmds = useCommands();
+  if (!open) return null;
+  return <CommandPaletteDialog onOpenChange={onOpenChange} />;
+}
 
-  // Reset search when opened
-  useEffect(() => { if (open) setSearch(''); }, [open]);
+function CommandPaletteDialog({
+  onOpenChange,
+}: {
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const { setStage, hasVideo } = useUI();
+  const { seekToFrame, totalFrames } = useVideoContext();
+  const cmds = useCommands();
 
   // ── Build action list ───────────────────────────────────────────────────
   const actions: Action[] = useMemo(() => {
@@ -119,11 +125,11 @@ export function CommandPalette({
       execute: () => { seekToFrame?.(totalFrames - 1); onOpenChange(false); },
     });
     ([
-      ['speed-0.25', '0.25×', '1/4 speed'],
-      ['speed-0.5', '0.5×', '1/2 speed'],
-      ['speed-1', '1×', 'Normal speed'],
-      ['speed-2', '2×', '2× speed'],
-    ] as const).forEach(([id, label, desc]) => {
+      ['speed-0.25', '1/4 speed'],
+      ['speed-0.5', '1/2 speed'],
+      ['speed-1', 'Normal speed'],
+      ['speed-2', '2× speed'],
+    ] as const).forEach(([id, desc]) => {
       a.push({
         id,
         label: `Set speed: ${desc}`,
@@ -237,7 +243,7 @@ export function CommandPalette({
     });
 
     return a;
-  }, [stage, hasVideo, totalFrames, currentFrame, seekToFrame, cmds, setStage, onOpenChange]);
+  }, [hasVideo, totalFrames, seekToFrame, cmds, setStage, onOpenChange]);
 
   // ── Group actions ─────────────────────────────────────────────────────
   const groups = useMemo(() => {
@@ -250,8 +256,6 @@ export function CommandPalette({
     }
     return map;
   }, [actions]);
-
-  if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-9999">

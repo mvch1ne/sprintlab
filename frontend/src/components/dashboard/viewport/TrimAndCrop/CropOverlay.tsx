@@ -1,12 +1,18 @@
 import { useEffect, useRef, useCallback } from 'react';
 import type { CropRect } from './TrimCropPanel';
+import {
+  screenToVideoNorm,
+  videoNormToScreen,
+  type ViewportTransform,
+} from '@/lib/viewportCoords';
 
 interface Props {
   active: boolean;
   cropRect: CropRect | null;
   videoWidth: number;
   videoHeight: number;
-  transform: { scale: number; x: number; y: number };
+  transform: ViewportTransform;
+  flipH?: boolean;
   onCropChange: (rect: CropRect) => void;
   onCropComplete: (rect: CropRect) => void;
 }
@@ -26,27 +32,13 @@ type HandleId =
 const HR = 7; // handle hit radius px
 const HS = 8; // handle drawn size px
 
-// Returns the pixel rect of the video content inside a container,
-// matching CSS object-fit:contain behaviour exactly.
-function containRect(cw: number, ch: number, vw: number, vh: number) {
-  if (!vw || !vh) return { left: 0, top: 0, width: cw, height: ch };
-  const scale = Math.min(cw / vw, ch / vh);
-  const width = vw * scale;
-  const height = vh * scale;
-  return {
-    left: (cw - width) / 2,
-    top: (ch - height) / 2,
-    width,
-    height,
-  };
-}
-
 export const CropOverlay = ({
   active,
   cropRect,
   videoWidth,
   videoHeight,
   transform,
+  flipH = false,
   onCropChange,
   onCropComplete,
 }: Props) => {
@@ -58,57 +50,42 @@ export const CropOverlay = ({
   const isNewDraw = useRef(false);
   const newDrawStart = useRef<{ x: number; y: number } | null>(null);
 
-  // ── Coord helpers ───────────────────────────────────────────────────────
-  // All normalised coords are 0-1 WITHIN the video frame (not the canvas).
-  // IMPORTANT: use offsetWidth/offsetHeight (natural layout size, pre-transform)
-  // not getBoundingClientRect (which returns post-transform scaled size).
-
-
-  // screen px (relative to viewport) → normalised video coord 0-1
+  // screen px (clientX, clientY) → normalised video coord 0-1
   const screenToNorm = useCallback(
     (clientX: number, clientY: number) => {
       const el = canvasRef.current;
       if (!el) return { x: 0, y: 0 };
-
-      // Screen position of the canvas element (post-transform, used for origin only)
       const rect = el.getBoundingClientRect();
-
-      // Natural (pre-transform) canvas dimensions
-      const cw = el.offsetWidth;
-      const ch = el.offsetHeight;
-
-      // Convert screen coords to pre-transform canvas space by undoing CSS scale+translate.
-      // getBoundingClientRect gives the scaled rect; we find the canvas center in screen space,
-      // subtract to get offset from center, divide by scale to get pre-transform offset.
-      const screenCx = rect.left + rect.width / 2;
-      const screenCy = rect.top + rect.height / 2;
-      const ux = (clientX - screenCx) / transform.scale + cw / 2;
-      const uy = (clientY - screenCy) / transform.scale + ch / 2;
-
-      // Undo letterboxing using natural canvas size
-      const c = containRect(cw, ch, videoWidth, videoHeight);
-      return {
-        x: Math.max(0, Math.min(1, (ux - c.left) / c.width)),
-        y: Math.max(0, Math.min(1, (uy - c.top) / c.height)),
-      };
+      return screenToVideoNorm(
+        clientX - rect.left,
+        clientY - rect.top,
+        rect.width,
+        rect.height,
+        videoWidth,
+        videoHeight,
+        transform,
+        flipH,
+      );
     },
-    [transform, videoWidth, videoHeight],
+    [transform, videoWidth, videoHeight, flipH],
   );
 
-  // normalised video coord → canvas px (in natural/pre-transform space)
+  // normalised video coord → canvas screen px
   const normToCanvas = useCallback(
     (nx: number, ny: number): { x: number; y: number } => {
       const el = canvasRef.current;
       if (!el) return { x: 0, y: 0 };
-      const cw = el.offsetWidth;
-      const ch = el.offsetHeight;
-      const c = containRect(cw, ch, videoWidth, videoHeight);
-      return {
-        x: c.left + nx * c.width,
-        y: c.top + ny * c.height,
-      };
+      return videoNormToScreen(
+        { x: nx, y: ny },
+        el.offsetWidth,
+        el.offsetHeight,
+        videoWidth,
+        videoHeight,
+        transform,
+        flipH,
+      );
     },
-    [videoWidth, videoHeight],
+    [videoWidth, videoHeight, transform, flipH],
   );
 
   // ── Hit testing ─────────────────────────────────────────────────────────
@@ -117,6 +94,10 @@ export const CropOverlay = ({
       // sx/sy relative to canvas top-left (already subtracted getBCR.left/top)
       const tl = normToCanvas(rect.x, rect.y);
       const br = normToCanvas(rect.x + rect.w, rect.y + rect.h);
+      const minX = Math.min(tl.x, br.x);
+      const maxX = Math.max(tl.x, br.x);
+      const minY = Math.min(tl.y, br.y);
+      const maxY = Math.max(tl.y, br.y);
       const mx = (tl.x + br.x) / 2,
         my = (tl.y + br.y) / 2;
       const near = (ax: number, ay: number) =>
@@ -129,7 +110,7 @@ export const CropOverlay = ({
       if (near(mx, br.y)) return 'bm';
       if (near(tl.x, my)) return 'ml';
       if (near(br.x, my)) return 'mr';
-      if (sx > tl.x && sx < br.x && sy > tl.y && sy < br.y) return 'body';
+      if (sx > minX && sx < maxX && sy > minY && sy < maxY) return 'body';
       return 'none';
     },
     [normToCanvas],
@@ -160,48 +141,52 @@ export const CropOverlay = ({
 
       const tl = normToCanvas(rect.x, rect.y);
       const br = normToCanvas(rect.x + rect.w, rect.y + rect.h);
-      const rw = br.x - tl.x,
-        rh = br.y - tl.y;
-      const mx = (tl.x + br.x) / 2,
-        my = (tl.y + br.y) / 2;
+      const x1 = Math.min(tl.x, br.x);
+      const x2 = Math.max(tl.x, br.x);
+      const y1 = Math.min(tl.y, br.y);
+      const y2 = Math.max(tl.y, br.y);
+      const rw = x2 - x1,
+        rh = y2 - y1;
+      const mx = (x1 + x2) / 2,
+        my = (y1 + y2) / 2;
 
       // Darken outside
       ctx.fillStyle = 'rgba(0,0,0,0.5)';
-      ctx.fillRect(0, 0, w, tl.y); // top
-      ctx.fillRect(0, br.y, w, h - br.y); // bottom
-      ctx.fillRect(0, tl.y, tl.x, rh); // left
-      ctx.fillRect(br.x, tl.y, w - br.x, rh); // right
+      ctx.fillRect(0, 0, w, y1); // top
+      ctx.fillRect(0, y2, w, h - y2); // bottom
+      ctx.fillRect(0, y1, x1, rh); // left
+      ctx.fillRect(x2, y1, w - x2, rh); // right
 
       // Border
       ctx.strokeStyle = '#10b981';
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(tl.x, tl.y, rw, rh);
+      ctx.strokeRect(x1, y1, rw, rh);
 
       // Rule of thirds
       ctx.strokeStyle = 'rgba(16,185,129,0.3)';
       ctx.lineWidth = 0.5;
       for (let i = 1; i < 3; i++) {
         ctx.beginPath();
-        ctx.moveTo(tl.x + (rw * i) / 3, tl.y);
-        ctx.lineTo(tl.x + (rw * i) / 3, br.y);
+        ctx.moveTo(x1 + (rw * i) / 3, y1);
+        ctx.lineTo(x1 + (rw * i) / 3, y2);
         ctx.stroke();
         ctx.beginPath();
-        ctx.moveTo(tl.x, tl.y + (rh * i) / 3);
-        ctx.lineTo(br.x, tl.y + (rh * i) / 3);
+        ctx.moveTo(x1, y1 + (rh * i) / 3);
+        ctx.lineTo(x2, y1 + (rh * i) / 3);
         ctx.stroke();
       }
 
       // Handles
       ctx.fillStyle = '#10b981';
       const handles: [number, number][] = [
-        [tl.x, tl.y],
-        [br.x, tl.y],
-        [tl.x, br.y],
-        [br.x, br.y],
-        [mx, tl.y],
-        [mx, br.y],
-        [tl.x, my],
-        [br.x, my],
+        [x1, y1],
+        [x2, y1],
+        [x1, y2],
+        [x2, y2],
+        [mx, y1],
+        [mx, y2],
+        [x1, my],
+        [x2, my],
       ];
       for (const [hx, hy] of handles) {
         ctx.fillRect(hx - HS / 2, hy - HS / 2, HS, HS);
@@ -214,71 +199,58 @@ export const CropOverlay = ({
     draw(active ? cropRect : null);
   }, [active, cropRect, draw]);
 
-  // ── Handle drag math ────────────────────────────────────────────────────
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => draw(active ? cropRect : null));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [active, cropRect, draw]);
+
+  // ── Handle drag math (always clamped inside [0, 1] × [0, 1]) ────────────
   const applyHandle = (
     h: HandleId,
     orig: CropRect,
     dx: number,
     dy: number,
   ): CropRect => {
-    const cl = (v: number) => Math.max(0, Math.min(1, v));
-    const r = { ...orig };
-    switch (h) {
-      case 'body':
-        r.x = cl(orig.x + dx);
-        r.y = cl(orig.y + dy);
-        break;
-      case 'tl':
-        r.x = cl(orig.x + dx);
-        r.y = cl(orig.y + dy);
-        r.w = Math.max(0.01, orig.w - dx);
-        r.h = Math.max(0.01, orig.h - dy);
-        break;
-      case 'tr':
-        r.y = cl(orig.y + dy);
-        r.w = Math.max(0.01, orig.w + dx);
-        r.h = Math.max(0.01, orig.h - dy);
-        break;
-      case 'bl':
-        r.x = cl(orig.x + dx);
-        r.w = Math.max(0.01, orig.w - dx);
-        r.h = Math.max(0.01, orig.h + dy);
-        break;
-      case 'br':
-        r.w = Math.max(0.01, orig.w + dx);
-        r.h = Math.max(0.01, orig.h + dy);
-        break;
-      case 'tm':
-        r.y = cl(orig.y + dy);
-        r.h = Math.max(0.01, orig.h - dy);
-        break;
-      case 'bm':
-        r.h = Math.max(0.01, orig.h + dy);
-        break;
-      case 'ml':
-        r.x = cl(orig.x + dx);
-        r.w = Math.max(0.01, orig.w - dx);
-        break;
-      case 'mr':
-        r.w = Math.max(0.01, orig.w + dx);
-        break;
+    const MIN_SZ = 0.01;
+    const cl = (v: number, lo: number, hi: number) =>
+      Math.max(lo, Math.min(hi, v));
+    let left = orig.x;
+    let top = orig.y;
+    let right = orig.x + orig.w;
+    let bottom = orig.y + orig.h;
+
+    if (h === 'body') {
+      left = cl(orig.x + dx, 0, 1 - orig.w);
+      top = cl(orig.y + dy, 0, 1 - orig.h);
+      return { x: left, y: top, w: orig.w, h: orig.h };
     }
-    return r;
+    if (h === 'tl' || h === 'bl' || h === 'ml') {
+      left = cl(orig.x + dx, 0, right - MIN_SZ);
+    }
+    if (h === 'tr' || h === 'br' || h === 'mr') {
+      right = cl(orig.x + orig.w + dx, left + MIN_SZ, 1);
+    }
+    if (h === 'tl' || h === 'tr' || h === 'tm') {
+      top = cl(orig.y + dy, 0, bottom - MIN_SZ);
+    }
+    if (h === 'bl' || h === 'br' || h === 'bm') {
+      bottom = cl(orig.y + orig.h + dy, top + MIN_SZ, 1);
+    }
+    return { x: left, y: top, w: right - left, h: bottom - top };
   };
 
   // ── Pointer events ──────────────────────────────────────────────────────
-  // localXY converts screen coords to pre-transform canvas space (same space
-  // as normToCanvas output), so hitHandle comparisons work correctly when zoomed.
-  const localXY = (e: React.PointerEvent) => {
+  const localXY = useCallback((e: React.PointerEvent) => {
     const el = canvasRef.current!;
     const rect = el.getBoundingClientRect();
-    const screenCx = rect.left + rect.width / 2;
-    const screenCy = rect.top + rect.height / 2;
     return {
-      lx: (e.clientX - screenCx) / transform.scale + el.offsetWidth / 2,
-      ly: (e.clientY - screenCy) / transform.scale + el.offsetHeight / 2,
+      lx: e.clientX - rect.left,
+      ly: e.clientY - rect.top,
     };
-  };
+  }, []);
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
@@ -307,19 +279,18 @@ export const CropOverlay = ({
       };
       onCropChange({ x: pt.x, y: pt.y, w: 0, h: 0 });
     },
-    [active, cropRect, hitHandle, screenToNorm, onCropChange],
+    [active, cropRect, hitHandle, screenToNorm, localXY, onCropChange],
   );
 
   const buildRect = useCallback(
     (pt: { x: number; y: number }): CropRect => {
       if (isNewDraw.current && newDrawStart.current) {
         const s = newDrawStart.current;
-        return {
-          x: Math.max(0, Math.min(s.x, pt.x)),
-          y: Math.max(0, Math.min(s.y, pt.y)),
-          w: Math.min(1, Math.abs(pt.x - s.x)),
-          h: Math.min(1, Math.abs(pt.y - s.y)),
-        };
+        const x = Math.max(0, Math.min(s.x, pt.x));
+        const y = Math.max(0, Math.min(s.y, pt.y));
+        const x2 = Math.min(1, Math.max(s.x, pt.x));
+        const y2 = Math.min(1, Math.max(s.y, pt.y));
+        return { x, y, w: x2 - x, h: y2 - y };
       }
       if (!dragStart.current) return cropRect ?? { x: 0, y: 0, w: 1, h: 1 };
       const dx = pt.x - dragStart.current.nx;
@@ -347,7 +318,7 @@ export const CropOverlay = ({
       onCropChange(r);
       draw(r);
     },
-    [active, cropRect, hitHandle, screenToNorm, buildRect, onCropChange, draw],
+    [active, cropRect, hitHandle, screenToNorm, localXY, buildRect, onCropChange, draw],
   );
 
   const onPointerUp = useCallback(

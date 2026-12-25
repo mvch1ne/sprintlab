@@ -6,7 +6,7 @@ export type { CropRect, TrimPoints };
 /**
  * Manages trim & crop state for the viewport.
  */
-export function useTrimCrop(_duration: number) {
+export function useTrimCrop() {
   const [showTrimCropPanel, setShowTrimCropPanel] = useState(false);
   const [cropRect, setCropRect] = useState<CropRect | null>(null);
   const [drawingCrop, setDrawingCrop] = useState(false);

@@ -102,3 +102,81 @@ async def test_infer_video_progress_fields(client):
                 for field in ("frame", "total", "pct", "fps", "elapsed", "eta"):
                     assert field in event, f"Missing field '{field}' in progress event"
                 break
+
+
+async def test_infer_video_zero_frames_returns_valid_result(client, monkeypatch):
+    """A 0-frame video must not raise UnboundLocalError on n_kpts."""
+    import cv2
+
+    class _ZeroFrameCap:
+        def __init__(self, _path):
+            pass
+        def isOpened(self):
+            return True
+        def get(self, _prop):
+            return 0.0
+        def read(self):
+            return False, None
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", _ZeroFrameCap)
+    r = await client.post(
+        "/infer/video",
+        files={"file": ("empty_frames.mp4", io.BytesIO(b"\x00" * 32), "video/mp4")},
+    )
+    assert r.status_code == 200
+    events = [json.loads(l[6:]) for l in r.text.splitlines() if l.startswith("data: ")]
+    results = [e for e in events if e.get("type") == "result"]
+    assert len(results) == 1
+    assert results[0]["n_kpts"] == 133
+    assert results[0]["frames"] == []
+
+
+async def test_infer_video_unopened_video_returns_400(client, monkeypatch):
+    """If OpenCV cannot open the uploaded file, return HTTP 400."""
+    import cv2
+
+    class _BadCap:
+        def __init__(self, _path):
+            pass
+        def isOpened(self):
+            return False
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", _BadCap)
+    r = await client.post(
+        "/infer/video",
+        files={"file": ("corrupt.mp4", io.BytesIO(b"not a video"), "video/mp4")},
+    )
+    assert r.status_code == 400
+
+
+async def test_infer_video_rejects_disallowed_extension(client):
+    r = await client.post(
+        "/infer/video",
+        files={"file": ("malware.exe", io.BytesIO(b"MZ" * 16), "application/octet-stream")},
+    )
+    assert r.status_code == 400
+
+
+async def test_infer_video_rejects_empty_upload(client):
+    r = await client.post(
+        "/infer/video",
+        files={"file": ("empty.mp4", io.BytesIO(b""), "video/mp4")},
+    )
+    assert r.status_code == 400
+
+
+async def test_infer_video_resets_tracker_between_videos(client):
+    import server
+
+    tracker = server.get_tracker()
+    before = tracker.reset_calls
+    r = await client.post(
+        "/infer/video",
+        files={"file": ("clip.mp4", io.BytesIO(b"\x00" * 64), "video/mp4")},
+    )
+    assert r.status_code == 200
+    assert tracker.reset_calls == before + 1

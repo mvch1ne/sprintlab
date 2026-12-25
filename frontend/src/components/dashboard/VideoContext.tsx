@@ -5,6 +5,7 @@ import {
   useContext,
   useState,
   useCallback,
+  useMemo,
 } from 'react';
 import type { ReactNode } from 'react';
 import type { CalibrationData } from './viewport/CalibrationAndMeasurements/CalibrationOverlay';
@@ -23,7 +24,6 @@ export interface SprintMarkerCtx {
 }
 
 interface VideoContextValue {
-  currentFrame: number;
   fps: number;
   totalFrames: number;
   calibration: CalibrationData | null;
@@ -61,7 +61,6 @@ interface VideoContextValue {
   setReactionTimeEnabled: (v: boolean) => void;
 
   // Setters — called by Viewport
-  setCurrentFrame: (f: number) => void;
   setFps: (f: number) => void;
   setTotalFrames: (n: number) => void;
   setCalibration: (c: CalibrationData | null) => void;
@@ -76,6 +75,8 @@ interface VideoContextValue {
 }
 
 const VideoContext = createContext<VideoContextValue | null>(null);
+const VideoFrameContext = createContext<number>(0);
+const VideoFrameSetterContext = createContext<((f: number) => void) | null>(null);
 
 export const VideoProvider = ({ children }: { children: ReactNode }) => {
   const [currentFrame, setCurrentFrame] = useState(0);
@@ -110,48 +111,74 @@ export const VideoProvider = ({ children }: { children: ReactNode }) => {
     _setEditContact(() => fn);
   }, []);
 
+  const value = useMemo<VideoContextValue>(
+    () => ({
+      fps,
+      totalFrames,
+      calibration,
+      metrics,
+      seekToFrame,
+      deleteContact,
+      editContact,
+      comEvents,
+      showCoMEvents,
+      sprintStart,
+      sprintFinish,
+      sprintMode,
+      setSprintMode,
+      sprintDirection,
+      setSprintDirection,
+      confirmedSprintStart,
+      setConfirmedSprintStart,
+      proposedSprintStart,
+      setProposedSprintStart,
+      reactionTime,
+      setReactionTime,
+      reactionTimeEnabled,
+      setReactionTimeEnabled,
+      setFps,
+      setTotalFrames,
+      setCalibration,
+      setMetrics,
+      setSeekToFrame,
+      setDeleteContact,
+      setEditContact,
+      setComEvents,
+      setShowCoMEvents,
+      setSprintStart,
+      setSprintFinish,
+    }),
+    [
+      fps,
+      totalFrames,
+      calibration,
+      metrics,
+      seekToFrame,
+      deleteContact,
+      editContact,
+      comEvents,
+      showCoMEvents,
+      sprintStart,
+      sprintFinish,
+      sprintMode,
+      sprintDirection,
+      confirmedSprintStart,
+      proposedSprintStart,
+      reactionTime,
+      reactionTimeEnabled,
+      setSeekToFrame,
+      setDeleteContact,
+      setEditContact,
+    ],
+  );
+
   return (
-    <VideoContext.Provider
-      value={{
-        currentFrame,
-        fps,
-        totalFrames,
-        calibration,
-        metrics,
-        seekToFrame,
-        deleteContact,
-        editContact,
-        comEvents,
-        showCoMEvents,
-        sprintStart,
-        sprintFinish,
-        sprintMode,
-        setSprintMode: useCallback((m) => setSprintMode(m), []),
-        sprintDirection,
-        setSprintDirection: useCallback((d) => setSprintDirection(d), []),
-        confirmedSprintStart,
-        setConfirmedSprintStart: useCallback((f) => setConfirmedSprintStart(f), []),
-        proposedSprintStart,
-        setProposedSprintStart: useCallback((f) => setProposedSprintStart(f), []),
-        reactionTime,
-        setReactionTime: useCallback((t) => setReactionTime(t), []),
-        reactionTimeEnabled,
-        setReactionTimeEnabled: useCallback((v) => setReactionTimeEnabled(v), []),
-        setCurrentFrame: useCallback((f) => setCurrentFrame(f), []),
-        setFps: useCallback((f) => setFps(f), []),
-        setTotalFrames: useCallback((n) => setTotalFrames(n), []),
-        setCalibration: useCallback((c) => setCalibration(c), []),
-        setMetrics: useCallback((m) => setMetrics(m), []),
-        setSeekToFrame,
-        setDeleteContact,
-        setEditContact,
-        setComEvents: useCallback((events) => setComEvents(events), []),
-        setShowCoMEvents: useCallback((v) => setShowCoMEvents(v), []),
-        setSprintStart: useCallback((m) => setSprintStart(m), []),
-        setSprintFinish: useCallback((m) => setSprintFinish(m), []),
-      }}
-    >
-      {children}
+    <VideoContext.Provider value={value}>
+      <VideoFrameSetterContext.Provider value={setCurrentFrame}>
+        <VideoFrameContext.Provider value={currentFrame}>
+          {children}
+        </VideoFrameContext.Provider>
+      </VideoFrameSetterContext.Provider>
     </VideoContext.Provider>
   );
 };
@@ -161,4 +188,15 @@ export const useVideoContext = (): VideoContextValue => {
   if (!ctx)
     throw new Error('useVideoContext must be used inside VideoProvider');
   return ctx;
+};
+
+/** Subscribe to per-frame playback updates (isolated from VideoContext). */
+export const useCurrentFrame = (): number => useContext(VideoFrameContext);
+
+/** Stable setter for currentFrame — does not re-render callers when frame changes. */
+export const useSetCurrentFrame = (): ((f: number) => void) => {
+  const setter = useContext(VideoFrameSetterContext);
+  if (!setter)
+    throw new Error('useSetCurrentFrame must be used inside VideoProvider');
+  return setter;
 };
