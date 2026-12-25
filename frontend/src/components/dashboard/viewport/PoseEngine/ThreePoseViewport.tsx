@@ -10,6 +10,11 @@ import type { Keypoint } from './usePoseLandmarker';
 import type { GroundContactEvent } from '../../useSprintMetrics';
 import type { ComTrailPoint } from './poseRenderers';
 import { liftPoseTo3D, type CameraPresetKey, type Vec3 } from '@/lib/pose3d';
+import {
+  createInitialCanvas3DState,
+  renderCanvas3DFrame,
+  applyCanvas3DPreset,
+} from './canvas3dFallback';
 
 export interface ThreeCameraHandle {
   setPreset: (preset: CameraPresetKey) => void;
@@ -119,7 +124,7 @@ export default function ThreePoseViewport({
   cameraCommandRef,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [webglError, setWebglError] = useState(false);
+  const [rendererMode, setRendererMode] = useState<'webgl' | 'canvas'>('webgl');
 
   const latestRef = useRef({
     sprintDirection,
@@ -141,20 +146,57 @@ export default function ThreePoseViewport({
   const currentKpRef = useRef<Keypoint[]>(keypoints);
   const applyPoseFnRef = useRef<((kp: Keypoint[]) => void) | null>(null);
 
+  // ── WebGL Three.js Studio Effect (when rendererMode === 'webgl') ─────────
   useEffect(() => {
+    if (rendererMode !== 'webgl') return;
     const container = containerRef.current;
     if (!container) return;
+
+    // Safely probe WebGL with powerPreference: 'default' (avoids hybrid-GPU
+    // D3D11 adapter-switch crashes in Electron on Windows laptops).
+    const canvasEl = document.createElement('canvas');
+    const glCtx =
+      canvasEl.getContext('webgl2', {
+        antialias: true,
+        alpha: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      }) ??
+      canvasEl.getContext('webgl', {
+        antialias: true,
+        alpha: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      }) ??
+      canvasEl.getContext('webgl', {
+        antialias: false,
+        alpha: false,
+        failIfMajorPerformanceCaveat: false,
+      });
+
+    if (!glCtx) {
+      queueMicrotask(() => setRendererMode('canvas'));
+      return;
+    }
 
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
+        canvas: canvasEl,
+        context: glCtx as WebGLRenderingContext,
         antialias: true,
-        powerPreference: 'high-performance',
+        powerPreference: 'default',
       });
     } catch {
-      queueMicrotask(() => setWebglError(true));
+      queueMicrotask(() => setRendererMode('canvas'));
       return;
     }
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setRendererMode('canvas');
+    };
+    canvasEl.addEventListener('webglcontextlost', onContextLost);
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(container.clientWidth || 640, container.clientHeight || 400);
@@ -198,7 +240,7 @@ export default function ThreePoseViewport({
     const keyLight = new THREE.DirectionalLight(0xffffff, 1.85);
     keyLight.position.set(3.8, 7.5, 4.8);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.mapSize.set(512, 512);
     keyLight.shadow.camera.near = 1;
     keyLight.shadow.camera.far = 20;
     keyLight.shadow.camera.left = -3.5;
@@ -699,6 +741,7 @@ export default function ThreePoseViewport({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      canvasEl.removeEventListener('webglcontextlost', onContextLost);
       if (updatePoseRef) updatePoseRef.current = null;
       if (cameraCommandRef) cameraCommandRef.current = null;
       applyPoseFnRef.current = null;
@@ -750,25 +793,156 @@ export default function ThreePoseViewport({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [updatePoseRef, cameraCommandRef]);
+  }, [rendererMode, updatePoseRef, cameraCommandRef]);
+
+  // ── Seamless Canvas2D 3D Fallback Effect (when WebGL is unavailable/lost) ─
+  useEffect(() => {
+    if (rendererMode !== 'canvas') return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    const canvas = document.createElement('canvas');
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    container.appendChild(canvas);
+
+    const state = createInitialCanvas3DState();
+    let dragMode: 'none' | 'orbit' | 'pan' = 'none';
+    let startX = 0;
+    let startY = 0;
+    let startYaw = 0;
+    let startPitch = 0;
+    let startPanX = 0;
+    let startPanY = 0;
+
+    const draw = (kp: Keypoint[]) => {
+      currentKpRef.current = kp;
+      const st = latestRef.current;
+      const forwardSign: 1 | -1 =
+        (st.sprintDirection === 'ltr' ? 1 : -1) * (st.flipH ? -1 : 1) >= 0
+          ? 1
+          : -1;
+      renderCanvas3DFrame({
+        canvas,
+        kp,
+        forwardSign,
+        currentFrame: st.currentFrame,
+        groundContacts: st.groundContacts,
+        comTrail: st.comTrail,
+        state,
+      });
+    };
+
+    applyPoseFnRef.current = draw;
+    if (updatePoseRef) updatePoseRef.current = draw;
+
+    if (cameraCommandRef) {
+      cameraCommandRef.current = {
+        setPreset: (preset) => {
+          applyCanvas3DPreset(state, preset);
+          draw(currentKpRef.current);
+        },
+        zoomBy: (factor) => {
+          state.camera.distance = Math.max(
+            MIN_CAM_DIST,
+            Math.min(MAX_CAM_DIST, state.camera.distance * factor),
+          );
+          draw(currentKpRef.current);
+        },
+        reset: () => {
+          applyCanvas3DPreset(state, 'chase');
+          draw(currentKpRef.current);
+        },
+      };
+    }
+
+    const onMouseDown = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragMode = e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
+      startX = e.clientX;
+      startY = e.clientY;
+      startYaw = state.camera.yaw;
+      startPitch = state.camera.pitch;
+      startPanX = state.panX;
+      startPanY = state.panY;
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      if (dragMode === 'none') return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (dragMode === 'orbit') {
+        state.camera.yaw = startYaw + dx * 0.009;
+        state.camera.pitch = Math.max(-0.2, Math.min(1.35, startPitch + dy * 0.007));
+      } else {
+        state.panX = startPanX + dx;
+        state.panY = startPanY + dy;
+      }
+      draw(currentKpRef.current);
+    };
+    const onMouseUp = () => {
+      dragMode = 'none';
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const factor = e.deltaY > 0 ? 1.09 : 0.92;
+      state.camera.distance = Math.max(
+        MIN_CAM_DIST,
+        Math.min(MAX_CAM_DIST, state.camera.distance * factor),
+      );
+      draw(currentKpRef.current);
+    };
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+
+    canvas.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    canvas.addEventListener('contextmenu', onContextMenu);
+
+    const ro = new ResizeObserver(() => draw(currentKpRef.current));
+    ro.observe(container);
+
+    draw(currentKpRef.current);
+
+    return () => {
+      ro.disconnect();
+      canvas.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      canvas.removeEventListener('wheel', onWheel);
+      canvas.removeEventListener('contextmenu', onContextMenu);
+      if (updatePoseRef) updatePoseRef.current = null;
+      if (cameraCommandRef) cameraCommandRef.current = null;
+      applyPoseFnRef.current = null;
+      if (canvas.parentNode === container) container.removeChild(canvas);
+    };
+  }, [rendererMode, updatePoseRef, cameraCommandRef]);
 
   // Re-apply pose when React props update (frame scrub, direction, flip, contacts)
   useEffect(() => {
     applyPoseFnRef.current?.(keypoints);
-  }, [keypoints, sprintDirection, flipH, currentFrame, groundContacts, comTrail]);
-
-  if (webglError) {
-    return (
-      <div className="absolute inset-0 flex items-center justify-center bg-zinc-950 text-xs font-mono text-zinc-400">
-        WebGL 3D context unavailable on this display.
-      </div>
-    );
-  }
+  }, [
+    keypoints,
+    sprintDirection,
+    flipH,
+    currentFrame,
+    groundContacts,
+    comTrail,
+    rendererMode,
+  ]);
 
   return (
-    <div
-      ref={containerRef}
-      className="absolute inset-0 w-full h-full select-none cursor-grab active:cursor-grabbing"
-    />
+    <div className="absolute inset-0 w-full h-full select-none">
+      <div
+        ref={containerRef}
+        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
+      />
+      <div className="absolute bottom-3 right-3 px-1.5 py-0.5 rounded-sm bg-zinc-950/75 border border-zinc-800 text-[9px] font-mono uppercase tracking-wider text-zinc-400 pointer-events-none">
+        {rendererMode === 'webgl' ? 'WebGL 3D' : 'Canvas 3D'}
+      </div>
+    </div>
   );
 }
