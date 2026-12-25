@@ -11,6 +11,7 @@ import type { CalibrationData } from './CalibrationOverlay';
 import type {
   PerspectiveCalibration,
   HeightCrossCheck,
+  ScaleFusionResult,
 } from '../../sprintMath';
 
 interface Props {
@@ -18,6 +19,7 @@ interface Props {
   calibration?: CalibrationData | null;
   activePerspective?: PerspectiveCalibration | null;
   heightCrossCheck?: HeightCrossCheck | null;
+  scaleFusion?: ScaleFusionResult | null;
   showCalibration?: boolean;
   onToggleShowCalibration?: () => void;
   onRecalibrate?: () => void;
@@ -141,6 +143,7 @@ export const MeasurementPanel = ({
   calibration = null,
   activePerspective = null,
   heightCrossCheck = null,
+  scaleFusion = null,
   showCalibration = false,
   onToggleShowCalibration,
   onRecalibrate,
@@ -272,8 +275,25 @@ export const MeasurementPanel = ({
                   </button>
                 )}
               </div>
-              {(activePerspective?.significant || heightCrossCheck) && (
+              {(activePerspective?.significant || heightCrossCheck || scaleFusion) && (
                 <div className="flex flex-wrap items-center gap-1.5 px-3 pb-1.5 text-[9px] font-mono">
+                  {scaleFusion?.status === 'fused' && (
+                    <span
+                      className="px-1.5 py-0.5 rounded-sm bg-sky-500/10 border border-sky-500/30 text-sky-500 dark:text-sky-400"
+                      title={`Precision-fused: ${Math.round(scaleFusion.coneWeight * 100)}% cones / ${Math.round(scaleFusion.heightWeight * 100)}% athlete height`}
+                    >
+                      Fused {Math.round(scaleFusion.coneWeight * 100)}/
+                      {Math.round(scaleFusion.heightWeight * 100)}
+                    </span>
+                  )}
+                  {scaleFusion?.status === 'mismatch-held' && (
+                    <span
+                      className="px-1.5 py-0.5 rounded-sm bg-red-500/10 border border-red-500/30 text-red-500 dark:text-red-400"
+                      title="Cone distance and athlete height diverge >12%; fusion paused"
+                    >
+                      Fusion paused
+                    </span>
+                  )}
                   {activePerspective?.significant && (
                     <span className="px-1.5 py-0.5 rounded-sm bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 dark:text-emerald-400">
                       Yaw ~{activePerspective.depthChangePct.toFixed(0)}%

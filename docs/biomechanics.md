@@ -204,10 +204,10 @@ SprintLab tracks whole-body **Center of Mass** using a 12-segment de Leva/Dempst
 
 In competition track & field, reaction time (RT) is measured from the starting gun to the athlete's first movement out of the blocks (typically $140\text{–}170\,\text{ms}$; IAAF false-start threshold $100\,\text{ms}$). In training videos, athletes usually self-start without a synced electronic gun, so SprintLab anchors $t = 0$ at the **confirmed first-movement frame** ($f_{\text{start}}$).
 
-- **Static Start `Reaction time` Toggle (ON / OFF):** When ON, adds a configurable race reaction offset (default $150\,\text{ms}$) to every timestamp in the **Recorded Events** table:
-  $$t_{\text{race}}(f) = \frac{f - f_{\text{start}}}{f_s} + \text{RT}$$
-  This lets you compare self-started training splits (e.g., 10 m, 20 m, 30 m) directly against competition FAT race conditions. Turn it OFF for pure movement time (or use **Flying Start** mode, where RT does not apply).
-- **Why Velocity, Acceleration, and Force-Velocity Ignore RT:** During the reaction delay before first movement, the athlete is motionless ($v = 0,\; a = 0,\; F_H = 0$). In the Samozino & Morin (2016) Force-Velocity model, $t = 0$ is strictly the onset of mechanical force production — including reaction time would artificially depress early acceleration and underestimate $F_0$ and $P_{\max}$. SprintLab therefore anchors instantaneous CoM velocity, acceleration, and F-V regression at `confirmedSprintStart` (excluding pre-start contacts) and keeps them strictly invariant to the RT offset.
+- **Static Start `Reaction time` Toggle (ON / OFF):** When ON, adds a configurable race reaction offset (default $150\,\text{ms}$) to Static Sprint **Race Time**, **Mean Speed** ($d / t_{\text{race}}$), every cumulative timestamp and the opening segment in the automatic **Distance Splits** table ($5\,\text{m},\;10\,\text{m},\;\dots$, plus optional `Finish` marker), and **Recorded Events**:
+  $$t_{\text{race}}(f) = \frac{f - f_{\text{start}}}{f_s} + \text{RT}, \qquad v_{\text{mean}} = \frac{d}{t_{\text{race}}}$$
+  This lets you compare self-started training splits directly against competition FAT race conditions. Turn it OFF for pure movement time (or use **Flying Start** mode, where RT does not apply).
+- **Why Instantaneous Velocity, Acceleration, Flying Splits, and Force-Velocity Ignore RT:** During the reaction delay before first movement, the athlete is motionless ($v = 0,\; a = 0,\; F_H = 0$). In the Samozino & Morin (2016) Force-Velocity model, $t = 0$ is strictly the onset of mechanical force production — including reaction time would artificially depress early acceleration and underestimate $F_0$ and $P_{\max}$. SprintLab therefore anchors instantaneous spline velocity, acceleration, subsequent flying segment splits (e.g., $5\text{–}10\,\text{m}$), and F-V regression at `confirmedSprintStart` (excluding pre-start contacts) and keeps them strictly invariant to the RT offset.
 
 ---
 

@@ -8,6 +8,7 @@ import {
   downsampleSeries,
   analyzeSprintSegment,
   computeForceVelocityProfile,
+  computeStaticSprintSplits,
 } from '../sprintMath';
 
 export function CoMTab({
@@ -388,6 +389,45 @@ export function CoMTab({
     const relDisp = (fi: number) =>
       ((comSeries.x[Math.min(fi, n - 1)] ?? 0) - xAtCrossing) * dir;
 
+    const relDispArr = comSeries.x.map((v) => (v - xAtCrossing) * dir);
+
+    // Optional Finish line crossing in Static Start mode
+    const staticFinishFrac = sprintFinish
+      ? findCrossing(sprintFinish.site.x, startIdx)
+      : null;
+    const staticFinishDist =
+      staticFinishFrac !== null && staticFinishFrac > startIdx
+        ? (interpComX(staticFinishFrac) - xAtCrossing) * dir
+        : null;
+    const hasStaticFinish =
+      staticFinishFrac !== null &&
+      staticFinishFrac > startIdx &&
+      staticFinishDist !== null &&
+      staticFinishDist > 0.5;
+
+    const staticSplits = computeStaticSprintSplits(
+      relDispArr,
+      startIdx,
+      fps,
+      RT,
+      hasStaticFinish
+        ? { frameExact: staticFinishFrac, distanceM: staticFinishDist }
+        : null,
+    );
+
+    const summaryTimeS = hasStaticFinish
+      ? (staticFinishFrac - startIdx) / fps + RT
+      : f >= startIdx
+        ? (f - startIdx) / fps + RT
+        : null;
+    const summaryDistM = hasStaticFinish
+      ? staticFinishDist
+      : Math.max(0, relDisp(f));
+    const summaryMeanSpeed =
+      summaryTimeS !== null && summaryTimeS > 1e-6 && summaryDistM > 0.05
+        ? summaryDistM / summaryTimeS
+        : null;
+
     return (
       <div>
         {/* RTL confirmation banner */}
@@ -466,6 +506,133 @@ export function CoMTab({
             )}
           </div>
         </div>
+
+        {/* Static Sprint Summary — directly reflects Reaction Time ON/OFF */}
+        <div className="grid grid-cols-3 divide-x divide-zinc-100 dark:divide-zinc-800/60 border-b border-zinc-100 dark:border-zinc-800/60">
+          <div className="px-2 py-2 flex flex-col gap-0.5">
+            <span className="text-[10px] uppercase tracking-widest text-zinc-500">
+              {reactionTimeEnabled ? 'Race time' : 'Move time'}
+            </span>
+            <div className="flex items-baseline gap-0.5">
+              <span
+                className="text-base font-mono tabular-nums"
+                style={{ color }}
+              >
+                {summaryTimeS !== null ? summaryTimeS.toFixed(3) : '—'}
+              </span>
+              {summaryTimeS !== null && (
+                <span className="text-xs font-mono text-zinc-500">s</span>
+              )}
+            </div>
+            <span className="text-[9px] font-mono text-zinc-500">
+              {reactionTimeEnabled
+                ? `incl. +${Math.round(RT * 1000)}ms RT`
+                : '0ms RT (move)'}
+            </span>
+          </div>
+
+          <div className="px-2 py-2 flex flex-col gap-0.5">
+            <span className="text-[10px] uppercase tracking-widest text-zinc-500">
+              {hasStaticFinish ? 'Finish dist' : 'Distance'}
+            </span>
+            <div className="flex items-baseline gap-0.5">
+              <span
+                className="text-base font-mono tabular-nums"
+                style={{ color }}
+              >
+                {summaryDistM > 0 ? summaryDistM.toFixed(2) : '0.00'}
+              </span>
+              <span className="text-xs font-mono text-zinc-500">m</span>
+            </div>
+            <span className="text-[9px] font-mono text-zinc-500">
+              {hasStaticFinish ? 'Start → Finish' : `at fr ${f}`}
+            </span>
+          </div>
+
+          <div className="px-2 py-2 flex flex-col gap-0.5">
+            <span className="text-[10px] uppercase tracking-widest text-zinc-500">
+              Mean speed
+            </span>
+            <div className="flex items-baseline gap-0.5">
+              <span
+                className="text-base font-mono tabular-nums"
+                style={{ color }}
+              >
+                {summaryMeanSpeed !== null ? summaryMeanSpeed.toFixed(2) : '—'}
+              </span>
+              {summaryMeanSpeed !== null && (
+                <span className="text-xs font-mono text-zinc-500">m/s</span>
+              )}
+            </div>
+            <span className="text-[9px] font-mono text-zinc-500">
+              d / t {reactionTimeEnabled ? '(incl. RT)' : '(move)'}
+            </span>
+          </div>
+        </div>
+
+        {/* Automatic Distance Splits (5 m, 10 m, ..., + Finish) */}
+        {staticSplits.length > 0 && (
+          <>
+            <SectionHead
+              label={`Distance Splits (${reactionTimeEnabled ? `+${Math.round(RT * 1000)}ms RT` : 'Movement only'})`}
+              color={color}
+              metricKey="reactionTime"
+            />
+            <div className="overflow-x-auto scrollbar-thin border-b border-zinc-100 dark:border-zinc-800/60">
+              <table className="w-full text-[11px] font-mono border-collapse">
+                <thead>
+                  <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[9.5px] text-zinc-400 uppercase tracking-wide">
+                    <th className="px-2 py-1 text-left font-normal">Split</th>
+                    <th className="px-1.5 py-1 text-right font-normal">Time</th>
+                    <th className="px-1.5 py-1 text-right font-normal">Seg</th>
+                    <th className="px-1.5 py-1 text-right font-normal">Seg V</th>
+                    <th className="px-2 py-1 text-right font-normal">Mean V</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {staticSplits.map((sp) => (
+                    <tr
+                      key={sp.label}
+                      onClick={() => onSeekToFrame?.(Math.round(sp.frameExact))}
+                      title={`Seek to frame ${Math.round(sp.frameExact)}`}
+                      className={`border-b border-zinc-100 dark:border-zinc-800/40 transition-colors ${
+                        onSeekToFrame
+                          ? 'cursor-pointer hover:bg-zinc-100/70 dark:hover:bg-zinc-900/80'
+                          : ''
+                      } ${sp.isFinish ? 'bg-orange-500/5' : ''}`}
+                    >
+                      <td
+                        className={`px-2 py-1 ${
+                          sp.isFinish
+                            ? 'text-orange-400 font-medium'
+                            : 'text-zinc-300'
+                        }`}
+                      >
+                        {sp.label}
+                      </td>
+                      <td className="px-1.5 py-1 text-right tabular-nums text-violet-300">
+                        {sp.cumulativeTimeS.toFixed(3)}s
+                      </td>
+                      <td className="px-1.5 py-1 text-right tabular-nums text-zinc-400">
+                        {sp.segmentTimeS.toFixed(3)}s
+                      </td>
+                      <td className="px-1.5 py-1 text-right tabular-nums text-zinc-300">
+                        {sp.segmentSpeedMs.toFixed(2)}
+                      </td>
+                      <td className="px-2 py-1 text-right tabular-nums text-zinc-400">
+                        {sp.meanRaceSpeedMs.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="px-2 py-1 text-[9px] font-mono text-zinc-500">
+                RT shifts Race Time, Splits &amp; Mean Speed (d/t); Spline Speed, Accel &amp; F-V stay anchored at first movement.
+              </div>
+            </div>
+          </>
+        )}
+
         {renderSpeedAccel(
           gateSpeed,
           gateAccel,

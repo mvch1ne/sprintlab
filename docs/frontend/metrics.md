@@ -35,6 +35,8 @@ This separation means the math is independently testable. See [Testing](/testing
 | `evalHeightModeMeters` | `(ptNorm, ar, refFoot, ppm, tilt?, persp?) → number` | Track-axis position mapper for vertical Athlete Height calibration |
 | `crossCheckCalibrationWithHeight` | `(ppm, bodyScale, heightM) → HeightCrossCheck \| null` | Sanity-check calibration scale against known athlete height |
 | `estimatePpmFromAthleteHeight` | `(bodyScale, heightM) → number \| null` | Zero-cone pose-only scale estimate from `ANTHRO_RATIOS` |
+| `fuseConesAndHeightCalibration` | `(conePpm, realMeters, bodyScale, heightM) → ScaleFusionResult \| null` | Inverse-variance precision fusion of 2-point cones + athlete height (12% mismatch guard) |
+| `computeStaticSprintSplits` | `(relDisp, startFrame, fps, rtS, finish?) → StaticSprintSplit[]` | Sub-frame 5 m / Finish static-start splits with reaction time offset |
 | `projectPointOntoSegmentLine` | `(pt, lineA, lineB, ar) → P2` | Aspect-corrected perpendicular snap onto running-path guide |
 | `analyzeSprintSegment` | `(t, xNorm, xStart, xFinish, noiseStd?) → SprintSegmentAnalysis \| null` | Monotonic pre-filter → smoothing spline → integral check & constraint |
 | `computeForceVelocityProfile` | `(steps, massKg, heightM) → ForceVelocityProfile \| null` | Video-derived Samozino/Morin F-V profile |

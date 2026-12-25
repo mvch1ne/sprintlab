@@ -258,7 +258,19 @@ In **Athlete Height** mode (`evalHeightModeMeters`), horizontal distances projec
 
 $$\text{thigh} + \text{shank} = 0.491\,H, \qquad \text{thigh} + \text{shank} + \text{trunk} = 0.771\,H$$
 
-The same `ANTHRO_RATIOS` (Drillis & Contini 1966 / de Leva 1996) power `crossCheckCalibrationWithHeight` to flag calibration-scale mismatches against the athlete's known standing height.
+The same `ANTHRO_RATIOS` (Drillis & Contini 1966 / de Leva 1996) power both `crossCheckCalibrationWithHeight` and precision-weighted **Cones + Athlete Height Fusion** (`fuseConesAndHeightCalibration`):
+
+$$\text{ppm}_{\text{fused}} = \text{ppm}_{\text{cones}}^{w_C} \cdot \text{ppm}_{\text{height}}^{w_H}, \qquad w_C = \frac{1/\sigma_C^2}{1/\sigma_C^2 + 1/\sigma_H^2}, \qquad w_H = 1 - w_C$$
+
+with span-adaptive cone uncertainty ($\sigma_C = 1.5\%$ for $\ge 10\,\text{m}$, $2.0\%$ for $5\text{–}10\,\text{m}$, $3.0\%$ for $< 5\,\text{m}$) and anthropometric uncertainty ($\sigma_H = 3.8\%$ for leg+trunk, $4.8\%$ for leg-only). Fusion is guarded by a $12\%$ outlier gate so gross distance typos are flagged rather than blended.
+
+### Static Start Distance Splits & Reaction Time
+
+In Static Start mode (`computeStaticSprintSplits`), sub-frame linear crossings at standard $5\,\text{m}$ increments (plus an optional `Finish` marker) produce:
+
+$$t_{\text{cum}}(d_i) = \frac{f(d_i) - f_{\text{start}}}{f_s} + \text{RT}, \qquad \Delta t_i = \begin{cases} t_{\text{cum}}(d_0) & i = 0 \\ t_{\text{cum}}(d_i) - t_{\text{cum}}(d_{i-1}) & i > 0 \end{cases}, \qquad v_{\text{mean}}(d_i) = \frac{d_i}{t_{\text{cum}}(d_i)}$$
+
+Toggling `RT` shifts every cumulative time, the initial segment ($0 \to d_0$), and cumulative mean race speed, while subsequent flying segments ($\Delta t_i$ for $i > 0$), instantaneous spline velocity, and Force–Velocity regression remain invariant.
 
 ### Multi-Point (Lens) Polynomial Calibration
 

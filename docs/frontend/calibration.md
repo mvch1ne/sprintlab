@@ -21,7 +21,7 @@ Best for everyday track sessions with **1 cone** (start line + finish cone) or *
    - All CoM and step displacements are projected onto the calibrated sloped track axis (eliminating tripod roll/tilt error) and oriented left-to-right regardless of click order.
    - When **Auto-perspective (camera yaw)** is enabled (default on), SprintLab measures how the athlete's rigid lower-limb bone lengths (`thigh + shank`, weighted toward vertical mid-stance frames) scale linearly across the frame (`analyzePoseBodyScale`). If a real depth gradient ($\ge 2.5\%$ with $R^2 \ge 0.35$) is detected, it applies an exact 1D projective homography so non-parallel camera angles (`10–25°` off-axis) remain accurate across the full clip.
 5. **Sync Start & Finish Lines:** Optional checkbox (default on for horizontal lines) automatically sets the Start and Finish sprint markers from points A and B — no need to click twice.
-6. **Athlete Height Cross-Check:** Optionally enter your standing height once (persisted in `localStorage`). SprintLab checks whether the calibrated scale matches your rigid bone lengths and flags `good` ($\le 6\%$), `check` ($6\text{–}12\%$), or `mismatch` ($> 12\%$) before a bad distance or wrong lane line corrupts your telemetry.
+6. **Cones + Athlete Height Precision Fusion & Cross-Check:** Optionally enter your standing height once (persisted in `localStorage`) and keep **Fuse with cones** enabled. SprintLab combines the 2-point cone scale and the athlete-height scale (measured in the athlete's exact sagittal plane via rigid pose bone lengths) using inverse-variance precision weights (`fuseConesAndHeightCalibration` — typically **~86% cones / 14% height** on $\ge 10\,\text{m}$ spans, or **~62% / 38%** on short $< 5\,\text{m}$ spans) to dampen minor click/lane-line parallax error. If the two scales diverge by $> 12\%$ (e.g. a distance typo or wrong lane), fusion automatically pauses (`mismatch-held`) and flags a red warning instead of silently averaging a bad input.
 
 ### 2. Athlete Height *(Zero-Cone Mode)*
 
@@ -82,6 +82,7 @@ export interface CalibrationData {
   autoPerspective?: boolean;
   perspective?: PerspectiveCalibration | null;
   athleteHeightM?: number;
+  fuseWithHeight?: boolean;
 }
 ```
 

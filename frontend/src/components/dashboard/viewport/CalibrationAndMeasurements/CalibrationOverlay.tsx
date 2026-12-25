@@ -9,6 +9,7 @@ import {
   fitPolynomialCalibration,
   crossCheckCalibrationWithHeight,
   estimatePpmFromAthleteHeight,
+  fuseConesAndHeightCalibration,
   projectPointOntoSegmentLine,
   type PolyCalibrationData,
   type PolyCalibrationMarker,
@@ -36,8 +37,10 @@ export interface CalibrationData {
   autoPerspective?: boolean;
   /** Explicit or pose-fitted linear perspective ramp along the running line. */
   perspective?: PerspectiveCalibration | null;
-  /** Optional athlete standing height (m) for cross-checking or zero-cone calibration. */
+  /** Optional athlete standing height (m) for cross-checking, fusion, or zero-cone calibration. */
   athleteHeightM?: number;
+  /** Whether to precision-fuse 2-point cones with athlete height (default true when height entered). */
+  fuseWithHeight?: boolean;
 }
 
 interface Props {
@@ -131,6 +134,9 @@ export const CalibrationOverlay = ({
     existingCalibration?.athleteHeightM
       ? String(existingCalibration.athleteHeightM)
       : readStoredHeight(),
+  );
+  const [fuseWithHeight, setFuseWithHeight] = useState(
+    existingCalibration?.fuseWithHeight ?? true,
   );
 
   // Athlete Height (pose-based zero-cone) state
@@ -530,6 +536,15 @@ export const CalibrationOverlay = ({
     return crossCheckCalibrationWithHeight(ppm, poseBodyScale, hM);
   }, [twoPointGeom, poseBodyScale, distanceInput, heightCheckInput]);
 
+  const twoPointFusion = useMemo(() => {
+    if (!twoPointGeom || !poseBodyScale || !fuseWithHeight) return null;
+    const meters = parseFloat(distanceInput);
+    const hM = parseFloat(heightCheckInput);
+    if (isNaN(meters) || meters <= 0 || isNaN(hM) || hM <= 0.5) return null;
+    const ppm = twoPointGeom.normDist / meters;
+    return fuseConesAndHeightCalibration(ppm, meters, poseBodyScale, hM);
+  }, [twoPointGeom, poseBodyScale, fuseWithHeight, distanceInput, heightCheckInput]);
+
   const handleConfirmTwoPoint = useCallback(() => {
     if (!pointA || !pointB || !twoPointGeom) return;
     const meters = parseFloat(distanceInput);
@@ -564,6 +579,7 @@ export const CalibrationOverlay = ({
       autoPerspective,
       perspective,
       athleteHeightM: validHeight,
+      fuseWithHeight: validHeight ? fuseWithHeight : false,
     });
   }, [
     pointA,
@@ -571,6 +587,7 @@ export const CalibrationOverlay = ({
     twoPointGeom,
     distanceInput,
     heightCheckInput,
+    fuseWithHeight,
     autoPerspective,
     poseBodyScale,
     syncMarkers,
@@ -932,23 +949,67 @@ export const CalibrationOverlay = ({
                     </label>
                   )}
 
-                {/* Optional Athlete Height cross-check */}
-                <div className="flex items-center gap-2 pt-0.5">
-                  <span className="text-zinc-400">Height check:</span>
-                  <input
-                    type="number"
-                    min="1.0"
-                    max="2.4"
-                    step="0.01"
-                    placeholder="1.80"
-                    value={heightCheckInput}
-                    onChange={(e) => setHeightCheckInput(e.target.value)}
-                    className="w-14 bg-zinc-900 border border-zinc-700 rounded-sm px-1 py-0.5 text-[9.5px] text-zinc-200 tabular-nums text-center outline-none focus:border-sky-400"
-                  />
-                  <span className="text-zinc-500">m</span>
-                  {twoPointCrossCheck && (
-                    <span
-                      className={`ml-auto flex items-center gap-1 text-[9px] ${
+                {/* Optional Athlete Height fusion & cross-check */}
+                <div className="flex flex-col gap-1 pt-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-zinc-400">Athlete height (opt):</span>
+                    <input
+                      type="number"
+                      min="1.0"
+                      max="2.4"
+                      step="0.01"
+                      placeholder="1.80"
+                      value={heightCheckInput}
+                      onChange={(e) => setHeightCheckInput(e.target.value)}
+                      className="w-14 bg-zinc-900 border border-zinc-700 rounded-sm px-1 py-0.5 text-[9.5px] text-zinc-200 tabular-nums text-center outline-none focus:border-sky-400"
+                    />
+                    <span className="text-zinc-500">m</span>
+                    {parseFloat(heightCheckInput) > 0.5 && (
+                      <label className="ml-auto flex items-center gap-1.5 cursor-pointer select-none text-zinc-300">
+                        <input
+                          type="checkbox"
+                          checked={fuseWithHeight}
+                          onChange={(e) => setFuseWithHeight(e.target.checked)}
+                          className="w-3 h-3 accent-emerald-500 cursor-pointer"
+                        />
+                        <span>Fuse with cones</span>
+                      </label>
+                    )}
+                  </div>
+                  {fuseWithHeight && twoPointFusion ? (
+                    <div
+                      className={`flex items-center gap-1 text-[9px] ${
+                        twoPointFusion.status === 'fused'
+                          ? 'text-emerald-400'
+                          : 'text-red-400'
+                      }`}
+                    >
+                      {twoPointFusion.status === 'fused' ? (
+                        <>
+                          <CheckCircle2 size={10} />
+                          <span>
+                            Fused {Math.round(twoPointFusion.coneWeight * 100)}%
+                            cones / {Math.round(twoPointFusion.heightWeight * 100)}%
+                            height
+                            {twoPointCrossCheck
+                              ? ` · H ${twoPointCrossCheck.inferredHeightM.toFixed(2)}m (${twoPointCrossCheck.diffPct >= 0 ? '+' : ''}${twoPointCrossCheck.diffPct.toFixed(0)}%)`
+                              : ''}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <AlertTriangle size={10} />
+                          <span>
+                            Mismatch ({twoPointFusion.diffPct >= 0 ? '+' : ''}
+                            {twoPointFusion.diffPct.toFixed(0)}%) — fusion
+                            paused, verify distance
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  ) : twoPointCrossCheck ? (
+                    <div
+                      className={`flex items-center gap-1 text-[9px] ${
                         twoPointCrossCheck.status === 'good'
                           ? 'text-emerald-400'
                           : twoPointCrossCheck.status === 'check'
@@ -961,11 +1022,19 @@ export const CalibrationOverlay = ({
                       ) : (
                         <AlertTriangle size={10} />
                       )}
-                      Est. {twoPointCrossCheck.inferredHeightM.toFixed(2)}m (
-                      {twoPointCrossCheck.diffPct >= 0 ? '+' : ''}
-                      {twoPointCrossCheck.diffPct.toFixed(0)}%)
-                    </span>
-                  )}
+                      <span>
+                        Est. {twoPointCrossCheck.inferredHeightM.toFixed(2)}m (
+                        {twoPointCrossCheck.diffPct >= 0 ? '+' : ''}
+                        {twoPointCrossCheck.diffPct.toFixed(0)}%)
+                      </span>
+                    </div>
+                  ) : parseFloat(heightCheckInput) > 0.5 &&
+                    fuseWithHeight &&
+                    !poseBodyScale ? (
+                    <div className="text-[8.5px] text-zinc-500">
+                      Precision-fuses with cones automatically once Pose runs
+                    </div>
+                  ) : null}
                 </div>
               </div>
 

@@ -67,6 +67,7 @@ export function useSprintMarkers(opts: {
     const scaleOps = buildScaleOps(calibration, poseFrameW, poseFrameH, {
       perspective: metrics?.activePerspective ?? null,
       groundTiltDeg: metrics?.groundTiltDeg ?? 0,
+      scaleFusion: metrics?.scaleFusion ?? null,
     });
     const forwardSign = (sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1);
 

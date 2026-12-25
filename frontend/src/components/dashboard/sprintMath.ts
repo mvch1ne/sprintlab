@@ -2321,3 +2321,194 @@ export function projectPointOntoSegmentLine(
     y: ay + t * dy,
   };
 }
+
+// ── Cone + Athlete Height Precision-Weighted Fusion ──────────────────────────
+
+export interface ScaleFusionResult {
+  /** Final fused pixels-per-metre (or raw cone ppm if mismatch guard triggered). */
+  fusedPpm: number;
+  /** Multiplier applied to 2-point realMeters: conePpm / fusedPpm (1.0 when unadjusted). */
+  distanceScaleFactor: number;
+  /** Inverse-variance precision weight given to the 2-point cone measurement (0–1). */
+  coneWeight: number;
+  /** Inverse-variance precision weight given to athlete height (0–1). */
+  heightWeight: number;
+  /** Height-implied pixelsPerMeter from rigid pose bone lengths. */
+  heightPpm: number;
+  /** Signed difference: (heightPpm - conePpm) / conePpm * 100 (%). */
+  diffPct: number;
+  /** 'fused' when within 12% agreement; 'mismatch-held' if gross discrepancy prevents blending. */
+  status: 'fused' | 'mismatch-held';
+}
+
+/**
+ * Precision-weighted (inverse-variance) log-space fusion of a 2-point cone/track
+ * calibration with the athlete's known standing height (measured in the athlete's
+ * exact sagittal plane via rigid pose bone lengths).
+ *
+ * Refuses to blend if |diffPct| > 12% so gross distance typos or wrong-lane clicks
+ * are flagged rather than silently averaged.
+ */
+export function fuseConesAndHeightCalibration(
+  conePpm: number,
+  realMeters: number,
+  bodyScale: PoseBodyScaleSummary | null,
+  athleteHeightM: number,
+): ScaleFusionResult | null {
+  if (!bodyScale || conePpm <= 1e-9 || realMeters <= 0) return null;
+  const heightPpm = estimatePpmFromAthleteHeight(bodyScale, athleteHeightM);
+  if (!heightPpm || heightPpm <= 1e-9) return null;
+
+  const sigmaCone =
+    realMeters >= 10 ? 0.015 : realMeters >= 5 ? 0.02 : 0.03;
+  const sigmaHeight = bodyScale.medianBodyNorm !== null ? 0.038 : 0.048;
+
+  const invVarC = 1 / (sigmaCone * sigmaCone);
+  const invVarH = 1 / (sigmaHeight * sigmaHeight);
+  const coneWeight = invVarC / (invVarC + invVarH);
+  const heightWeight = 1 - coneWeight;
+
+  const diffPct = ((heightPpm - conePpm) / conePpm) * 100;
+
+  if (Math.abs(diffPct) > 12) {
+    return {
+      fusedPpm: conePpm,
+      distanceScaleFactor: 1,
+      coneWeight,
+      heightWeight,
+      heightPpm,
+      diffPct,
+      status: 'mismatch-held',
+    };
+  }
+
+  const fusedPpm =
+    Math.pow(conePpm, coneWeight) * Math.pow(heightPpm, heightWeight);
+  const distanceScaleFactor = conePpm / fusedPpm;
+
+  return {
+    fusedPpm,
+    distanceScaleFactor,
+    coneWeight,
+    heightWeight,
+    heightPpm,
+    diffPct,
+    status: 'fused',
+  };
+}
+
+// ── Static Start Distance Splits & Reaction-Time Timing ──────────────────────
+
+export interface StaticSprintSplit {
+  /** Split label, e.g. '5 m', '10 m', or 'Finish (10.0m)'. */
+  label: string;
+  /** Target distance past the start line (m). */
+  distanceM: number;
+  /** Sub-frame linear crossing index. */
+  frameExact: number;
+  /** Cumulative time from gun/start: (frameExact - startFrame) / fps + reactionTimeS (s). */
+  cumulativeTimeS: number;
+  /** Segment split time from previous split (s). First split includes reactionTimeS. */
+  segmentTimeS: number;
+  /** Average speed over this segment (m/s). */
+  segmentSpeedMs: number;
+  /** Cumulative mean race speed: distanceM / cumulativeTimeS (m/s). */
+  meanRaceSpeedMs: number;
+  /** True when this row corresponds to the user's Finish line marker. */
+  isFinish?: boolean;
+}
+
+const STANDARD_SPLIT_TARGETS = [5, 10, 15, 20, 25, 30, 40, 50, 60] as const;
+
+/**
+ * Compute sub-frame static-start sprint splits (5 m, 10 m, ..., plus optional
+ * Finish marker) anchored at `startFrame` with optional race reaction time offset.
+ *
+ * Reaction time shifts every cumulative split time, the initial segment split,
+ * and cumulative mean race speed (`d / t`), while subsequent flying segment splits
+ * (`Δt` between consecutive marks) remain invariant to RT.
+ */
+export function computeStaticSprintSplits(
+  relDisp: number[],
+  startFrame: number,
+  fps: number,
+  reactionTimeS: number,
+  finishSplit?: { frameExact: number; distanceM: number } | null,
+): StaticSprintSplit[] {
+  const n = relDisp.length;
+  if (n < 2 || fps <= 0 || startFrame < 0 || startFrame >= n - 1) return [];
+
+  const rt = Math.max(0, reactionTimeS);
+  const rawTargets: {
+    label: string;
+    distanceM: number;
+    frameExact: number;
+    isFinish?: boolean;
+  }[] = [];
+
+  for (const target of STANDARD_SPLIT_TARGETS) {
+    for (let fi = startFrame + 1; fi < n; fi++) {
+      const prev = relDisp[fi - 1];
+      const curr = relDisp[fi];
+      if (prev < target && curr >= target) {
+        const denom = curr - prev;
+        const frac = denom > 1e-9 ? (target - prev) / denom : 0;
+        rawTargets.push({
+          label: `${target} m`,
+          distanceM: target,
+          frameExact: fi - 1 + frac,
+        });
+        break;
+      }
+    }
+  }
+
+  if (
+    finishSplit &&
+    isFinite(finishSplit.distanceM) &&
+    finishSplit.distanceM > 0.5 &&
+    isFinite(finishSplit.frameExact) &&
+    finishSplit.frameExact > startFrame
+  ) {
+    const filtered = rawTargets.filter(
+      (t) => Math.abs(t.distanceM - finishSplit.distanceM) > 0.35,
+    );
+    filtered.push({
+      label: `Finish (${finishSplit.distanceM.toFixed(1)}m)`,
+      distanceM: finishSplit.distanceM,
+      frameExact: finishSplit.frameExact,
+      isFinish: true,
+    });
+    rawTargets.length = 0;
+    rawTargets.push(...filtered);
+  }
+
+  rawTargets.sort((a, b) => a.distanceM - b.distanceM);
+
+  const splits: StaticSprintSplit[] = [];
+  for (let i = 0; i < rawTargets.length; i++) {
+    const t = rawTargets[i];
+    const cumulativeTimeS = (t.frameExact - startFrame) / fps + rt;
+    const prev = i > 0 ? splits[i - 1] : null;
+    const segmentTimeS = prev
+      ? cumulativeTimeS - prev.cumulativeTimeS
+      : cumulativeTimeS;
+    const segmentDist = prev ? t.distanceM - prev.distanceM : t.distanceM;
+    const segmentSpeedMs = segmentTimeS > 1e-6 ? segmentDist / segmentTimeS : 0;
+    const meanRaceSpeedMs =
+      cumulativeTimeS > 1e-6 ? t.distanceM / cumulativeTimeS : 0;
+
+    splits.push({
+      label: t.label,
+      distanceM: t.distanceM,
+      frameExact: t.frameExact,
+      cumulativeTimeS,
+      segmentTimeS,
+      segmentSpeedMs,
+      meanRaceSpeedMs,
+      isFinish: t.isFinish,
+    });
+  }
+
+  return splits;
+}

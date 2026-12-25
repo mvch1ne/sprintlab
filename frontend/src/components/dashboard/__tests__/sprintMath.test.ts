@@ -31,6 +31,8 @@ import {
   evalHeightModeMeters,
   crossCheckCalibrationWithHeight,
   estimatePpmFromAthleteHeight,
+  fuseConesAndHeightCalibration,
+  computeStaticSprintSplits,
   projectPointOntoSegmentLine,
   type KeypointLike,
 } from '../sprintMath';
@@ -689,5 +691,98 @@ describe('crossCheckCalibrationWithHeight, estimatePpmFromAthleteHeight & projec
     );
     expect(proj.x).toBeCloseTo(0.5, 6);
     expect(proj.y).toBeCloseTo(0.8, 6);
+  });
+});
+
+describe('fuseConesAndHeightCalibration', () => {
+  it('weights cones higher on long spans than short spans and gently corrects small parallax', () => {
+    const trueHeightM = 1.8;
+    const truePpm = 0.25;
+    const bodyScale = {
+      medianLegNorm: trueHeightM * truePpm * ANTHRO_RATIOS.LEG_TO_HEIGHT,
+      medianBodyNorm: trueHeightM * truePpm * ANTHRO_RATIOS.LEG_TRUNK_TO_HEIGHT,
+      perspective: null,
+      sampleCount: 30,
+    };
+
+    // Suppose cones sat slightly closer on the near lane line (+6% higher ppm than true)
+    const conePpm = truePpm * 1.06;
+    const longSpan = fuseConesAndHeightCalibration(conePpm, 20, bodyScale, trueHeightM);
+    const shortSpan = fuseConesAndHeightCalibration(conePpm, 3, bodyScale, trueHeightM);
+
+    expect(longSpan).not.toBeNull();
+    expect(shortSpan).not.toBeNull();
+    expect(longSpan!.status).toBe('fused');
+    expect(shortSpan!.status).toBe('fused');
+    // Long span trusts cones much more (~86%) than short span (~62%)
+    expect(longSpan!.coneWeight).toBeGreaterThan(0.82);
+    expect(shortSpan!.coneWeight).toBeLessThan(0.68);
+    // Both pull fusedPpm slightly back toward truePpm (below conePpm, above truePpm)
+    expect(longSpan!.fusedPpm).toBeLessThan(conePpm);
+    expect(longSpan!.fusedPpm).toBeGreaterThan(truePpm);
+    expect(longSpan!.distanceScaleFactor).toBeGreaterThan(1);
+  });
+
+  it('holds back fusion when cones and height diverge by > 12% (gross error guard)', () => {
+    const trueHeightM = 1.8;
+    const truePpm = 0.25;
+    const bodyScale = {
+      medianLegNorm: trueHeightM * truePpm * ANTHRO_RATIOS.LEG_TO_HEIGHT,
+      medianBodyNorm: trueHeightM * truePpm * ANTHRO_RATIOS.LEG_TRUNK_TO_HEIGHT,
+      perspective: null,
+      sampleCount: 30,
+    };
+
+    // User typed 10 m instead of 20 m -> 2x ppm error
+    const bad = fuseConesAndHeightCalibration(truePpm * 2, 10, bodyScale, trueHeightM);
+    expect(bad).not.toBeNull();
+    expect(bad!.status).toBe('mismatch-held');
+    expect(bad!.fusedPpm).toBeCloseTo(truePpm * 2, 6);
+    expect(bad!.distanceScaleFactor).toBe(1);
+  });
+});
+
+describe('computeStaticSprintSplits', () => {
+  it('shifts cumulative times, 1st segment, and mean speed by RT while keeping flying segments invariant', () => {
+    const fps = 100;
+    // Constant 5 m/s for 3 s (0..15 m) starting at frame 10 -> 5 m at fr 110 (1.0 s), 10 m at fr 210 (2.0 s)
+    const relDisp: number[] = [];
+    for (let f = 0; f <= 310; f++) {
+      relDisp.push(f < 10 ? 0 : ((f - 10) / fps) * 5);
+    }
+
+    const noRt = computeStaticSprintSplits(relDisp, 10, fps, 0);
+    const withRt = computeStaticSprintSplits(relDisp, 10, fps, 0.15);
+
+    expect(noRt.length).toBe(3); // 5 m, 10 m, 15 m
+    expect(withRt.length).toBe(3);
+
+    // 5 m split: 1.000 s (no RT) vs 1.150 s (with RT)
+    expect(noRt[0].cumulativeTimeS).toBeCloseTo(1.0, 4);
+    expect(withRt[0].cumulativeTimeS).toBeCloseTo(1.15, 4);
+    expect(withRt[0].segmentTimeS).toBeCloseTo(1.15, 4);
+    expect(withRt[0].meanRaceSpeedMs).toBeCloseTo(5 / 1.15, 3);
+
+    // 10 m split: cumulative shifts +0.15 s, but 5->10 m flying segment stays exact 1.000 s & 5.00 m/s!
+    expect(noRt[1].cumulativeTimeS).toBeCloseTo(2.0, 4);
+    expect(withRt[1].cumulativeTimeS).toBeCloseTo(2.15, 4);
+    expect(withRt[1].segmentTimeS).toBeCloseTo(1.0, 4);
+    expect(withRt[1].segmentSpeedMs).toBeCloseTo(5.0, 4);
+    expect(withRt[1].meanRaceSpeedMs).toBeCloseTo(10 / 2.15, 3);
+  });
+
+  it('replaces a nearby standard target with Finish marker split', () => {
+    const fps = 100;
+    const relDisp = Array.from({ length: 250 }, (_, f) => (f / fps) * 5);
+    const splits = computeStaticSprintSplits(relDisp, 0, fps, 0.15, {
+      frameExact: 202,
+      distanceM: 10.1,
+    });
+    const finishRow = splits.find((s) => s.isFinish);
+    expect(finishRow).toBeDefined();
+    expect(finishRow!.label).toBe('Finish (10.1m)');
+    expect(finishRow!.cumulativeTimeS).toBeCloseTo(2.17, 3);
+    // Standard 10 m row should be replaced (within 0.35 m)
+    expect(splits.some((s) => s.label === '10 m')).toBe(false);
   });
 });

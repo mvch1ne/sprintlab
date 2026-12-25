@@ -398,11 +398,11 @@ export const METRIC_CATALOG = {
   reactionTime: {
     title: 'Reaction Time Offset (RT)',
     category: 'Center of Mass',
-    summary: String.raw`For self-started sprints without a starting gun, toggling RT ON adds standard race reaction latency (default $150\text{ ms}$) to Recorded Event split timestamps so times reflect competition conditions. Instantaneous velocity, acceleration, and Force-Velocity mechanics are anchored at first movement and intentionally unaffected by RT.`,
-    formula: String.raw`t_{\text{race}} = \frac{f - f_{\text{start}}}{f_s} + \text{RT}`,
+    summary: String.raw`For self-started sprints without a starting gun, toggling RT ON adds standard race reaction latency (default $150\text{ ms}$) to Static Sprint Race Time, Mean Race Speed ($d/t$), automatic Distance Splits (cumulative times & first segment), and Recorded Event timestamps. Instantaneous spline speed, acceleration, subsequent flying splits, and Force-Velocity mechanics stay anchored at first movement and are unaffected by RT.`,
+    formula: String.raw`t_{\text{race}} = \frac{f - f_{\text{start}}}{f_s} + \text{RT}, \quad v_{\text{mean}} = \frac{d}{t_{\text{race}}}`,
     typical: 'Standard race offset: 140–170 ms (IAAF false-start floor 100 ms)',
     optimization:
-      'Turn ON to compare static-start splits against competition FAT times; turn OFF for pure movement time.',
+      'Turn ON to compare static-start splits (5 m, 10 m, 20 m, Finish) against competition FAT times; turn OFF for pure movement time.',
     docPath: '/biomechanics#reaction-time-and-static-timing',
   },
   fvProfile: {

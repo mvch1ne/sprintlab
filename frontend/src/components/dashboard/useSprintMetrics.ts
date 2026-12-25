@@ -29,6 +29,7 @@ import {
   evalHeightModeMeters,
   analyzePoseBodyScale,
   crossCheckCalibrationWithHeight,
+  fuseConesAndHeightCalibration,
   monotonicPrefilter,
   smoothingSpline1D,
   asymmetryIndex,
@@ -42,6 +43,7 @@ import type {
   SanityWarning,
   PerspectiveCalibration,
   HeightCrossCheck,
+  ScaleFusionResult,
 } from './sprintMath';
 
 export type { P2, JointTimeSeries, SanityWarning };
@@ -130,6 +132,8 @@ export interface SprintMetrics {
   activePerspective?: PerspectiveCalibration | null;
   /** Optional athlete-height sanity cross-check against calibration scale. */
   heightCrossCheck?: HeightCrossCheck | null;
+  /** Optional precision-weighted cone + athlete-height scale fusion result. */
+  scaleFusion?: ScaleFusionResult | null;
   /** Automated biomechanical plausibility warnings & advisories. */
   sanityWarnings: SanityWarning[];
   // ── Extended mechanics summaries ────────────────────────────────────────────
@@ -238,6 +242,7 @@ export function buildScaleOps(
   runtimeContext?: {
     perspective?: PerspectiveCalibration | null;
     groundTiltDeg?: number;
+    scaleFusion?: ScaleFusionResult | null;
   },
 ): ScaleOps {
   if (!calibration || frameWidth <= 0 || frameHeight <= 0) return null;
@@ -252,6 +257,14 @@ export function buildScaleOps(
     calibration.method === 'height-pose' ||
     (!poly && calibration.lineAngleDeg > 60);
   const trackTiltDeg = runtimeContext?.groundTiltDeg ?? 0;
+  const activeFusion =
+    !poly && !isHeightMode && runtimeContext?.scaleFusion?.status === 'fused'
+      ? runtimeContext.scaleFusion
+      : null;
+  const effPpm = activeFusion ? activeFusion.fusedPpm : calibration.pixelsPerMeter;
+  const effRealMeters = activeFusion
+    ? calibration.realMeters * activeFusion.distanceScaleFactor
+    : calibration.realMeters;
 
   let posMeters: (p: P2) => number;
   if (poly) {
@@ -274,20 +287,20 @@ export function buildScaleOps(
         ar,
         calibration.lineStart,
         calibration.lineEnd,
-        calibration.realMeters,
+        effRealMeters,
         effectivePerspective,
       );
   }
 
   return {
     h: (dx: number) =>
-      ((Math.abs(dx) / frameWidth) * ar) / calibration.pixelsPerMeter,
+      ((Math.abs(dx) / frameWidth) * ar) / effPpm,
     hSigned: (dx: number) =>
-      ((dx / frameWidth) * ar) / calibration.pixelsPerMeter,
+      ((dx / frameWidth) * ar) / effPpm,
     xy: (dx: number, dy: number) => {
       const nx = (dx / frameWidth) * ar;
       const ny = dy / frameHeight;
-      return Math.sqrt(nx * nx + ny * ny) / calibration.pixelsPerMeter;
+      return Math.sqrt(nx * nx + ny * ny) / effPpm;
     },
     posMeters,
   };
@@ -883,10 +896,25 @@ export function useSprintMetrics(
             calibration.athleteHeightM,
           )
         : null;
+    const scaleFusion =
+      !calibration.polyCalibration &&
+      calibration.method !== 'height-pose' &&
+      calibration.lineAngleDeg <= 60 &&
+      calibration.athleteHeightM &&
+      calibration.athleteHeightM > 0 &&
+      calibration.fuseWithHeight !== false
+        ? fuseConesAndHeightCalibration(
+            calibration.pixelsPerMeter,
+            calibration.realMeters,
+            poseBodyScale,
+            calibration.athleteHeightM,
+          )
+        : null;
 
     const scaleOps = buildScaleOps(calibration, frameWidth, frameHeight, {
       perspective: activePerspective,
       groundTiltDeg: sharedGroundLine?.tiltDeg ?? 0,
+      scaleFusion,
     });
 
     // ── CoM trajectory (Kalman + direction norm + monotonicity pre-filter + smoothing spline) ──
@@ -1169,6 +1197,7 @@ export function useSprintMetrics(
       groundTiltDeg: sharedGroundLine?.tiltDeg,
       activePerspective,
       heightCrossCheck,
+      scaleFusion,
       sanityWarnings,
       frontSideRatio: {
         left: computeFrontSidePct(leftThigh.angle),

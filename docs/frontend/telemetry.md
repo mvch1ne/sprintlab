@@ -18,7 +18,7 @@ The Telemetry panel is a thin tab shell that composes sub-components:
 | `SectionHead.tsx` | Sticky section header with colored indicator dot and optional `MetricHelp` info icon |
 | `JointRow.tsx` | Joint angle, angular velocity, and angular acceleration readout with clickable sparkline and `MetricHelp` trigger |
 | `ContactsTab.tsx` | Sanity Check QA banner, L/R Symmetry & ASI grid, Sprint Mechanics summary, and grouped editable per-step table |
-| `CoMTab.tsx` | Static mode (displacement/speed/accel + Samozino/Morin Force-Velocity card) and Flying mode (zone timing + Velocity QA) |
+| `CoMTab.tsx` | Static mode (RT-aware Race/Move Time summary, Distance Splits table, displacement/speed/accel + Samozino/Morin Force-Velocity card) and Flying mode (zone timing + Velocity QA) |
 
 ## Tab Layout
 
@@ -59,7 +59,7 @@ The Steps tab displays:
 
 ### Static start
 
-The user marks the first-movement frame (via the Flag button) and places a Start line marker. Optional **Reaction time** (`RT`, configurable in ms, with an inline `MetricHelp` tooltip) adds standard race reaction latency to Recorded Event split timestamps: $t(f) = (f - f_{\text{start}}) / f_s + \text{RT}$. Instantaneous velocity, acceleration, and the Samozino/Morin Force-Velocity fit are anchored at confirmed first movement (filtering out pre-start contacts) and are intentionally unaffected by RT.
+The user marks the first-movement frame (via the Flag button) and places a Start line marker (plus an optional Finish marker). A 3-column summary card displays **Race Time / Move Time**, **Distance**, and **Mean Speed ($d/t$)** alongside an interactive click-to-seek **Distance Splits** table ($5\,\text{m},\;10\,\text{m},\;\dots$, plus `Finish`). Toggling **Reaction time** (`RT`, configurable in ms, with an inline `MetricHelp` tooltip) immediately shifts Race Time, Mean Speed ($d/t$), cumulative split times, the opening segment split, and Recorded Event timestamps: $t(f) = (f - f_{\text{start}}) / f_s + \text{RT}$. Instantaneous spline velocity, acceleration, subsequent flying segment splits, and the Samozino/Morin Force-Velocity fit remain anchored at confirmed first movement (filtering out pre-start contacts) and are intentionally unaffected by RT.
 
 ### Flying start
 

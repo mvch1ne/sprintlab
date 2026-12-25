@@ -1186,6 +1186,7 @@ export const Viewport = () => {
                   calibration={cal.calibration}
                   activePerspective={sprint.metricsWithMerged?.activePerspective ?? null}
                   heightCrossCheck={sprint.metricsWithMerged?.heightCrossCheck ?? null}
+                  scaleFusion={sprint.metricsWithMerged?.scaleFusion ?? null}
                   showCalibration={cal.showCalibration}
                   onToggleShowCalibration={cal.toggleShowCalibration}
                   onRecalibrate={cal.startCalibration}
