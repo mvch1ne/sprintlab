@@ -7,9 +7,14 @@ import {
 } from '@/components/ui/tooltip';
 
 import type { Measurement } from './MeasurementOverlay';
+import type { CalibrationData } from './CalibrationOverlay';
 
 interface Props {
   measurements: Measurement[];
+  calibration?: CalibrationData | null;
+  showCalibration?: boolean;
+  onToggleShowCalibration?: () => void;
+  onRecalibrate?: () => void;
   onDelete: (id: string) => void;
   onDeleteAll: () => void;
   onToggleVisible: (id: string) => void;
@@ -127,6 +132,10 @@ function MeasurementRow({
 
 export const MeasurementPanel = ({
   measurements,
+  calibration = null,
+  showCalibration = false,
+  onToggleShowCalibration,
+  onRecalibrate,
   onDelete,
   onDeleteAll,
   onToggleVisible,
@@ -206,6 +215,56 @@ export const MeasurementPanel = ({
 
         {/* Lists */}
         <div className="flex-1 overflow-y-auto scrollbar-thin">
+          {/* Calibration reference visibility & redo */}
+          {calibration && (
+            <div className="border-b border-zinc-300 dark:border-zinc-700">
+              <div className="flex items-center px-3 py-1 gap-2 bg-zinc-100 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800">
+                <Ruler size={10} className="text-amber-400 shrink-0" />
+                <span className="text-[10px] uppercase tracking-widest text-zinc-500 flex-1">
+                  Calibration
+                </span>
+                {onToggleShowCalibration && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={onToggleShowCalibration}
+                        className={`transition-colors cursor-pointer ${
+                          showCalibration
+                            ? 'text-sky-400 hover:text-sky-300'
+                            : 'text-zinc-500 hover:text-zinc-200'
+                        }`}
+                      >
+                        {showCalibration ? <Eye size={10} /> : <EyeOff size={10} />}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {showCalibration
+                        ? 'Hide calibration line'
+                        : 'Show calibration line'}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
+              </div>
+              <div className="flex items-center px-3 py-1.5 gap-2 text-[10px] font-mono">
+                <span className="text-zinc-600 dark:text-zinc-300 tabular-nums flex-1">
+                  {calibration.polyCalibration
+                    ? `Lens · ${calibration.realMeters}m (${calibration.polyCalibration.markers.length} pts)`
+                    : `2-Point · ${calibration.realMeters}m`}
+                </span>
+                {onRecalibrate && (
+                  <button
+                    type="button"
+                    onClick={onRecalibrate}
+                    className="px-1.5 py-0.5 text-[9px] uppercase tracking-wider rounded-sm border border-zinc-300 dark:border-zinc-700 text-zinc-500 hover:text-sky-400 hover:border-sky-500/50 transition-colors cursor-pointer"
+                  >
+                    Redo
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {measurements.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full gap-2 opacity-40">
               <Ruler size={14} className="text-zinc-500" />

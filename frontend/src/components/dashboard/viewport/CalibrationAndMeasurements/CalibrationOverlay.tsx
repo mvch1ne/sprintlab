@@ -25,6 +25,8 @@ export interface CalibrationData {
 
 interface Props {
   active: boolean;
+  /** Whether to display the saved calibration reference when not actively calibrating. */
+  showCalibration?: boolean;
   transform: ViewportTransform;
   videoWidth: number;
   videoHeight: number;
@@ -39,6 +41,7 @@ type Step = 'pick_start' | 'pick_end' | 'enter_distance';
 
 export const CalibrationOverlay = ({
   active,
+  showCalibration = false,
   transform,
   videoWidth,
   videoHeight,
@@ -171,8 +174,8 @@ export const CalibrationOverlay = ({
     };
 
     if (!active) {
-      if (existingCalibration) {
-        ctx.globalAlpha = 0.5;
+      if (showCalibration && existingCalibration) {
+        ctx.globalAlpha = 0.65;
         if (existingCalibration.polyCalibration) {
           const ms = existingCalibration.polyCalibration.markers;
           for (let i = 1; i < ms.length; i++) {
@@ -275,6 +278,7 @@ export const CalibrationOverlay = ({
     }
   }, [
     active,
+    showCalibration,
     mode,
     pointA,
     pointB,

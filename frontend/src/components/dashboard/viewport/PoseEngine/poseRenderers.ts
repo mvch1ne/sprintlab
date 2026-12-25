@@ -8,6 +8,7 @@
 
 import type { Keypoint } from './usePoseLandmarker';
 import type { GroundContactEvent } from '../../useSprintMetrics';
+import { computeSegmentalCoM } from '../../sprintMath';
 
 export type ViewMode = 'video' | '3d' | 'mannequin' | 'analytics' | 'holo';
 
@@ -465,6 +466,72 @@ function isFootActiveAtFrame(
   );
 }
 
+// ── Vertical CoM → Ground Plumb Line (rendered in ALL 2D/2.5D views) ─────────
+function drawComPlumbLine(rc: RenderContext2D, glow = false) {
+  const { ctx, kp, toCanvas, isVisible } = rc;
+  const get = (idx: number) => (isVisible(idx) ? toCanvas(kp[idx]) : null);
+
+  const rawCom = computeSegmentalCoM(kp, 0.35);
+  const lHip = get(11);
+  const rHip = get(12);
+  const comPt = rawCom
+    ? toCanvas(rawCom)
+    : lHip && rHip
+      ? { x: 0.5 * (lHip.x + rHip.x), y: 0.5 * (lHip.y + rHip.y) }
+      : (lHip ?? rHip);
+  if (!comPt) return;
+
+  const feet = [get(17), get(19), get(20), get(22), get(15), get(16)].filter(
+    (p): p is Pt2 => p !== null,
+  );
+  if (feet.length === 0) return;
+  const floorY = Math.max(...feet.map((p) => p.y));
+  if (floorY <= comPt.y + 4) return;
+
+  ctx.save();
+  if (glow) {
+    ctx.shadowColor = PALETTE.com.base;
+    ctx.shadowBlur = 8;
+  }
+  // Subtle dark contrast backing so the plumb line reads on bright tracks
+  ctx.strokeStyle = 'rgba(9, 9, 11, 0.45)';
+  ctx.lineWidth = 2.6;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.moveTo(comPt.x, comPt.y);
+  ctx.lineTo(comPt.x, floorY + 4);
+  ctx.stroke();
+
+  // Crisp violet dashed vertical drop line
+  ctx.strokeStyle = 'rgba(167, 139, 250, 0.78)';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.moveTo(comPt.x, comPt.y);
+  ctx.lineTo(comPt.x, floorY + 4);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Ground-plane projection tick + dot
+  ctx.strokeStyle = PALETTE.com.base;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(comPt.x - 6, floorY + 3);
+  ctx.lineTo(comPt.x + 6, floorY + 3);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(comPt.x, floorY + 3, 2.8, 0, Math.PI * 2);
+  ctx.fillStyle = PALETTE.com.hi;
+  ctx.fill();
+
+  // Subtle CoM origin dot
+  ctx.beginPath();
+  ctx.arc(comPt.x, comPt.y, 3, 0, Math.PI * 2);
+  ctx.fillStyle = PALETTE.com.base;
+  ctx.fill();
+  ctx.restore();
+}
+
 // ── Shared Kinematic Telemetry HUD (used by both Analytics AND Holo!) ────────
 function drawKinematicHUD(
   rc: RenderContext2D,
@@ -538,27 +605,6 @@ function drawKinematicHUD(
       'T ',
       glow,
     );
-
-    const feet = [get(17), get(20), get(15), get(16)].filter(
-      (p): p is Pt2 => p !== null,
-    );
-    if (feet.length > 0) {
-      const floorY = Math.max(...feet.map((p) => p.y));
-      ctx.save();
-      ctx.strokeStyle = 'rgba(167, 139, 250, 0.58)';
-      ctx.lineWidth = 1.1;
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(hipMid.x, hipMid.y);
-      ctx.lineTo(hipMid.x, floorY + 6);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.arc(hipMid.x, floorY + 2, 3, 0, Math.PI * 2);
-      ctx.fillStyle = PALETTE.com.base;
-      ctx.fill();
-      ctx.restore();
-    }
   }
 }
 
@@ -681,7 +727,10 @@ export function renderVideoMode(rc: RenderContext2D) {
   // 3. Near-side limbs on top
   drawLimbSide(nearIsRight ? 'right' : 'left', true);
 
-  // 4. Live stance halo under active foot during ground contact
+  // 4. Vertical CoM → ground plumb line
+  drawComPlumbLine(rc, false);
+
+  // 5. Live stance halo under active foot during ground contact
   for (const foot of ['left', 'right'] as const) {
     if (!isFootActiveAtFrame(groundContacts, foot, currentFrame)) continue;
     const footPt = get(foot === 'left' ? 17 : 20) ?? get(foot === 'left' ? 15 : 16);
@@ -830,6 +879,9 @@ export function renderMannequinMode(rc: RenderContext2D) {
   drawJointSphere3D(ctx, rHip, u * 0.62, PALETTE.right.base, PALETTE.right.hi, PALETTE.right.shade, 0.92);
 
   drawSide(nearIsRight ? 'right' : 'left', true);
+
+  // Vertical CoM → ground plumb line
+  drawComPlumbLine(rc, false);
 }
 
 // =============================================================================
@@ -987,7 +1039,8 @@ export function renderHoloMode(rc: RenderContext2D) {
     ctx.restore();
   }
 
-  // 4. Full Analytics Kinematic HUD on top of Holo stage!
+  // 4. Full Analytics Kinematic HUD + CoM plumb line on top of Holo stage!
+  drawComPlumbLine(rc, true);
   drawKinematicHUD(rc, u, true);
 
   // 5. Neon ground-strike ripples

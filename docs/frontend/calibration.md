@@ -18,6 +18,9 @@ Place **3 or more** track markers with known real-world positions (e.g. `0 m`, `
 - The principal running-line axis (correcting camera tilt), and
 - A 2nd-order polynomial $m(u) = c_0 + c_1 u + c_2 u^2$ along that axis (correcting wide-angle radial lens distortion), reporting goodness-of-fit $R^2$ and tilt angle.
 
+### Overlay Visibility
+Once calibration is confirmed, the calibration reference line automatically hides so it does not clutter the viewport (and never appears over the `3D` view). Open the **Measurements** panel (`MeasurementPanel`) at any time to toggle the calibration line back on/off or click **Redo** to recalibrate.
+
 ## Coordinate Transformation
 
 Pointer events are mapped between canvas screen space and normalised video space using `screenToVideoNorm` / `videoNormToScreen` from `frontend/src/lib/viewportCoords.ts`, accounting for `object-fit: contain` letterboxing, zoom, pan, and `flipH`. Points are stored in normalised video-space so they remain valid across panel resizes.

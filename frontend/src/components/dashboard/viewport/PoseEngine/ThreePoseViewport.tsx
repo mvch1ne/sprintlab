@@ -35,14 +35,14 @@ interface Props {
 
 const UP = new THREE.Vector3(0, 1, 0);
 const TARGET_CENTER = new THREE.Vector3(0, 1.32, 0);
-const MIN_CAM_DIST = 1.4;
-const MAX_CAM_DIST = 8.5;
+const MIN_CAM_DIST = 1.6;
+const MAX_CAM_DIST = 14.0;
 
 const THREE_PRESET_POS: Record<CameraPresetKey, [number, number, number]> = {
-  side: [0, 1.55, 3.65],
-  chase: [-2.15, 1.95, 2.95],
-  front: [2.25, 1.85, 2.85],
-  top: [-0.35, 4.65, 1.45],
+  side: [0, 1.65, 5.4],
+  chase: [-3.15, 2.35, 4.35],
+  front: [3.25, 2.25, 4.25],
+  top: [-0.45, 6.2, 2.1],
 };
 
 // Build a smooth LatheGeometry normalized along Y ∈ [0, 1] from (t, radius) control pairs
@@ -225,9 +225,10 @@ export default function ThreePoseViewport({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(TARGET_CENTER);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
+    controls.dampingFactor = 0.1;
+    controls.rotateSpeed = 0.85;
     controls.enableZoom = true;
-    controls.zoomSpeed = 1.1;
+    controls.zoomSpeed = 2.2;
     controls.enablePan = true;
     controls.minDistance = MIN_CAM_DIST;
     controls.maxDistance = MAX_CAM_DIST;
@@ -808,6 +809,8 @@ export default function ThreePoseViewport({
     container.appendChild(canvas);
 
     const state = createInitialCanvas3DState();
+    let targetDist = state.camera.distance;
+    let zoomRaf = 0;
     let dragMode: 'none' | 'orbit' | 'pan' = 'none';
     let startX = 0;
     let startY = 0;
@@ -834,6 +837,23 @@ export default function ThreePoseViewport({
       });
     };
 
+    const kickSmoothZoom = () => {
+      if (zoomRaf) return;
+      const step = () => {
+        const diff = targetDist - state.camera.distance;
+        if (Math.abs(diff) < 0.008) {
+          state.camera.distance = targetDist;
+          zoomRaf = 0;
+          draw(currentKpRef.current);
+          return;
+        }
+        state.camera.distance += diff * 0.24;
+        draw(currentKpRef.current);
+        zoomRaf = requestAnimationFrame(step);
+      };
+      zoomRaf = requestAnimationFrame(step);
+    };
+
     applyPoseFnRef.current = draw;
     if (updatePoseRef) updatePoseRef.current = draw;
 
@@ -841,17 +861,19 @@ export default function ThreePoseViewport({
       cameraCommandRef.current = {
         setPreset: (preset) => {
           applyCanvas3DPreset(state, preset);
+          targetDist = state.camera.distance;
           draw(currentKpRef.current);
         },
         zoomBy: (factor) => {
-          state.camera.distance = Math.max(
+          targetDist = Math.max(
             MIN_CAM_DIST,
-            Math.min(MAX_CAM_DIST, state.camera.distance * factor),
+            Math.min(MAX_CAM_DIST, targetDist * factor),
           );
-          draw(currentKpRef.current);
+          kickSmoothZoom();
         },
         reset: () => {
           applyCanvas3DPreset(state, 'chase');
+          targetDist = state.camera.distance;
           draw(currentKpRef.current);
         },
       };
@@ -887,12 +909,13 @@ export default function ThreePoseViewport({
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      const factor = e.deltaY > 0 ? 1.09 : 0.92;
-      state.camera.distance = Math.max(
+      const clampedDelta = Math.max(-240, Math.min(240, e.deltaY));
+      const factor = Math.exp(clampedDelta * 0.0022);
+      targetDist = Math.max(
         MIN_CAM_DIST,
-        Math.min(MAX_CAM_DIST, state.camera.distance * factor),
+        Math.min(MAX_CAM_DIST, targetDist * factor),
       );
-      draw(currentKpRef.current);
+      kickSmoothZoom();
     };
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
 
@@ -908,6 +931,7 @@ export default function ThreePoseViewport({
     draw(currentKpRef.current);
 
     return () => {
+      if (zoomRaf) cancelAnimationFrame(zoomRaf);
       ro.disconnect();
       canvas.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mousemove', onMouseMove);

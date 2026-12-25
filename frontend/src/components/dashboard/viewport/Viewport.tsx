@@ -544,7 +544,7 @@ export const Viewport = () => {
                 </span>
                 <div className="flex items-center border border-zinc-300 dark:border-zinc-700 rounded-sm overflow-hidden">
                   <button
-                    onClick={viewMode === '3d' ? () => threeCamRef.current?.zoomBy(1.22) : zoomOut}
+                    onClick={viewMode === '3d' ? () => threeCamRef.current?.zoomBy(1.28) : zoomOut}
                     disabled={viewMode !== '3d' && zoomTransform.scale <= 1}
                     title="Zoom out"
                     className="px-1 h-3.5 flex items-center text-zinc-500 hover:text-zinc-200 disabled:opacity-30 cursor-pointer border-r border-zinc-300 dark:border-zinc-700"
@@ -561,7 +561,7 @@ export const Viewport = () => {
                     {viewMode === '3d' ? '3D' : (zoomLabel ?? '1.0×')}
                   </button>
                   <button
-                    onClick={viewMode === '3d' ? () => threeCamRef.current?.zoomBy(0.82) : zoomIn}
+                    onClick={viewMode === '3d' ? () => threeCamRef.current?.zoomBy(0.78) : zoomIn}
                     disabled={viewMode !== '3d' && zoomTransform.scale >= 8}
                     title="Zoom in"
                     className="px-1 h-3.5 flex items-center text-zinc-500 hover:text-zinc-200 disabled:opacity-30 cursor-pointer border-r border-zinc-300 dark:border-zinc-700"
@@ -884,7 +884,7 @@ export const Viewport = () => {
                 <button
                   type="button"
                   title="Zoom out 3D camera"
-                  onClick={() => threeCamRef.current?.zoomBy(1.22)}
+                  onClick={() => threeCamRef.current?.zoomBy(1.28)}
                   className="px-1.5 py-0.5 text-[10px] font-mono rounded-sm border border-zinc-700 text-zinc-300 hover:border-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
                 >
                   −
@@ -892,7 +892,7 @@ export const Viewport = () => {
                 <button
                   type="button"
                   title="Zoom in 3D camera"
-                  onClick={() => threeCamRef.current?.zoomBy(0.82)}
+                  onClick={() => threeCamRef.current?.zoomBy(0.78)}
                   className="px-1.5 py-0.5 text-[10px] font-mono rounded-sm border border-zinc-700 text-zinc-300 hover:border-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
                 >
                   +
@@ -934,6 +934,7 @@ export const Viewport = () => {
             <CalibrationOverlay
               key={cal.calibrationKey}
               active={cal.calibrating}
+              showCalibration={cal.showCalibration && viewMode !== '3d'}
               transform={zoomTransform}
               videoWidth={video.videoMeta.width}
               videoHeight={video.videoMeta.height}
@@ -943,7 +944,7 @@ export const Viewport = () => {
               flipH={flipH}
             />
 
-            {cal.calibration && (
+            {cal.calibration && viewMode !== '3d' && (
               <MeasurementOverlay
                 key={meas.measuringKey}
                 active={meas.measuringDistance || meas.measuringAngle}
@@ -1135,6 +1136,10 @@ export const Viewport = () => {
               >
                 <MeasurementPanel
                   measurements={meas.calibratedMeasurements}
+                  calibration={cal.calibration}
+                  showCalibration={cal.showCalibration}
+                  onToggleShowCalibration={cal.toggleShowCalibration}
+                  onRecalibrate={cal.startCalibration}
                   onDelete={meas.deleteMeasurement}
                   onDeleteAll={meas.deleteAllMeasurements}
                   onToggleVisible={meas.toggleMeasurementVisible}

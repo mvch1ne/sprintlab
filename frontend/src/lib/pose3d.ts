@@ -28,10 +28,10 @@ export interface Camera3D {
 export type CameraPresetKey = 'side' | 'chase' | 'front' | 'top';
 
 export const CAMERA_PRESETS: Record<CameraPresetKey, Camera3D> = {
-  side: { yaw: 0, pitch: 0.1, distance: 3.4, fov: 560 },
-  chase: { yaw: -0.58, pitch: 0.22, distance: 3.3, fov: 560 },
-  front: { yaw: 0.65, pitch: 0.18, distance: 3.3, fov: 560 },
-  top: { yaw: -0.15, pitch: 1.05, distance: 3.8, fov: 560 },
+  side: { yaw: 0, pitch: 0.1, distance: 5.1, fov: 560 },
+  chase: { yaw: -0.58, pitch: 0.22, distance: 5.0, fov: 560 },
+  front: { yaw: 0.62, pitch: 0.18, distance: 5.0, fov: 560 },
+  top: { yaw: -0.15, pitch: 1.05, distance: 5.6, fov: 560 },
 };
 
 export interface ProjectedPoint {
