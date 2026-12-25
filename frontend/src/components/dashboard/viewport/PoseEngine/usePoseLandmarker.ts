@@ -12,6 +12,15 @@ export interface Keypoint {
 
 export type LandmarkerStatus = 'idle' | 'loading' | 'ready' | 'error';
 
+export type PosePreset = 'fast' | 'accurate' | 'wholebody';
+
+export interface BackendInfo {
+  device: string;
+  provider: string;
+  defaultPreset: PosePreset;
+  presets: PosePreset[];
+}
+
 export interface PoseProgress {
   frame: number;
   total: number;
@@ -19,6 +28,7 @@ export interface PoseProgress {
   fps: number;
   elapsed: number;
   eta: number;
+  phase?: 'tracking' | 'pose';
 }
 
 interface UsePoseLandmarkerReturn {
@@ -29,15 +39,46 @@ interface UsePoseLandmarkerReturn {
   totalFrames: number;
   poseFps: number;
   backendReachable: boolean;
+  backendInfo: BackendInfo | null;
+  preset: PosePreset;
+  setPreset: (p: PosePreset) => void;
   getKeypoints: (frame: number) => Keypoint[];
-  analyseVideo: (videoSrc: string, filename?: string) => Promise<void>;
+  analyseVideo: (
+    videoSrc: string,
+    filename?: string,
+    presetOverride?: PosePreset,
+  ) => Promise<void>;
   reset: () => void;
+}
+
+const VALID_PRESETS: PosePreset[] = ['fast', 'accurate', 'wholebody'];
+
+function isPreset(v: unknown): v is PosePreset {
+  return typeof v === 'string' && (VALID_PRESETS as string[]).includes(v);
+}
+
+export function formatDeviceBadge(info: BackendInfo | null): string | null {
+  if (!info) return null;
+  switch (info.device) {
+    case 'cuda':
+      return 'GPU · CUDA';
+    case 'dml':
+      return 'GPU · DirectML';
+    case 'coreml':
+      return 'GPU · CoreML';
+    case 'cpu':
+      return 'CPU';
+    default:
+      return info.device.toUpperCase();
+  }
 }
 
 export function usePoseLandmarker(): UsePoseLandmarkerReturn {
   const [status, setStatus] = useState<LandmarkerStatus>('idle');
   const [progress, setProgress] = useState<PoseProgress | null>(null);
   const [backendReachable, setBackendReachable] = useState(false);
+  const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
+  const [preset, setPreset] = useState<PosePreset>('accurate');
   const [frameWidth, setFrameWidth] = useState(0);
   const [frameHeight, setFrameHeight] = useState(0);
   const [totalFrames, setTotalFrames] = useState(0);
@@ -52,7 +93,32 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
         try {
           const r = await fetch(`${BACKEND_URL}/health`, { method: 'GET' });
           if (r.ok) {
-            setBackendReachable(true);
+            if (!cancelled) {
+              setBackendReachable(true);
+              try {
+                const data = await r.json();
+                if (data && typeof data === 'object') {
+                  const defaultPreset = isPreset(data.default_preset)
+                    ? data.default_preset
+                    : 'accurate';
+                  const presets = Array.isArray(data.presets)
+                    ? data.presets.filter(isPreset)
+                    : VALID_PRESETS;
+                  setBackendInfo({
+                    device:
+                      typeof data.device === 'string' ? data.device : 'cpu',
+                    provider:
+                      typeof data.provider === 'string'
+                        ? data.provider
+                        : 'CPUExecutionProvider',
+                    defaultPreset,
+                    presets: presets.length > 0 ? presets : VALID_PRESETS,
+                  });
+                }
+              } catch {
+                // minimal /health response without JSON body
+              }
+            }
             return;
           }
         } catch {
@@ -88,8 +154,13 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
   }, []);
 
   const analyseVideo = useCallback(
-    async (videoSrc: string, filename?: string) => {
+    async (
+      videoSrc: string,
+      filename?: string,
+      presetOverride?: PosePreset,
+    ) => {
       reset();
+      const activePreset = presetOverride ?? preset;
       const controller = new AbortController();
       abortControllerRef.current = controller;
       setStatus('loading');
@@ -106,7 +177,8 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
             : `${filename || 'video'}.mp4`;
         form.append('file', blob, safeName);
 
-        const res = await fetch(`${BACKEND_URL}/infer/video`, {
+        const url = `${BACKEND_URL}/infer/video?preset=${encodeURIComponent(activePreset)}`;
+        const res = await fetch(url, {
           method: 'POST',
           body: form,
           signal: controller.signal,
@@ -142,6 +214,10 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
                 fps: msg.fps,
                 elapsed: msg.elapsed,
                 eta: msg.eta,
+                phase:
+                  msg.phase === 'tracking' || msg.phase === 'pose'
+                    ? msg.phase
+                    : undefined,
               });
             } else if (msg.type === 'result') {
               const nKpts = msg.n_kpts as number;
@@ -186,7 +262,7 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
         }
       }
     },
-    [reset],
+    [reset, preset],
   );
 
   return {
@@ -197,6 +273,9 @@ export function usePoseLandmarker(): UsePoseLandmarkerReturn {
     totalFrames,
     poseFps,
     backendReachable,
+    backendInfo,
+    preset,
+    setPreset,
     getKeypoints,
     analyseVideo,
     reset,

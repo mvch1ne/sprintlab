@@ -1,4 +1,4 @@
-import { X, Eye, EyeOff } from 'lucide-react';
+import { X, Eye, EyeOff, Cpu } from 'lucide-react';
 import {
   Tooltip,
   TooltipContent,
@@ -7,12 +7,20 @@ import {
 } from '@/components/ui/tooltip';
 import { LANDMARKS, REGION_COLORS } from './poseConfig';
 import type { LandmarkDef } from './poseConfig';
+import {
+  formatDeviceBadge,
+  type BackendInfo,
+  type PosePreset,
+} from './usePoseLandmarker';
 
 interface Props {
   visibilityMap: Record<number, boolean>;
   onToggleLandmark: (index: number) => void;
   onToggleRegion: (region: LandmarkDef['region']) => void;
   onClose: () => void;
+  preset?: PosePreset;
+  onChangePreset?: (p: PosePreset) => void;
+  backendInfo?: BackendInfo | null;
 }
 
 const REGIONS: { key: LandmarkDef['region']; label: string }[] = [
@@ -22,12 +30,27 @@ const REGIONS: { key: LandmarkDef['region']; label: string }[] = [
   { key: 'lower', label: 'Lower' },
 ];
 
+const PRESET_OPTIONS: {
+  key: PosePreset;
+  label: string;
+  hint: string;
+}[] = [
+  { key: 'fast', label: 'Fast', hint: 'RTMPose-M · 23 kpts (body+feet)' },
+  { key: 'accurate', label: 'Accurate', hint: 'RTMPose-X · 23 kpts (high-res)' },
+  { key: 'wholebody', label: 'Whole', hint: 'RTMW-L 2D · 133 kpts (+hands)' },
+];
+
 export const PosePanel = ({
   visibilityMap,
   onToggleLandmark,
   onToggleRegion,
   onClose,
+  preset = 'accurate',
+  onChangePreset,
+  backendInfo = null,
 }: Props) => {
+  const deviceBadge = formatDeviceBadge(backendInfo);
+
   return (
     <TooltipProvider delayDuration={400}>
       <div
@@ -54,6 +77,42 @@ export const PosePanel = ({
             </Tooltip>
           </div>
         </div>
+
+        {/* Engine preset & hardware accelerator */}
+        {onChangePreset && (
+          <div className="px-2.5 py-1.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/60 flex flex-col gap-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[8px] uppercase tracking-widest text-zinc-500">
+                Pose Model
+              </span>
+              {deviceBadge && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-emerald-500/10 border border-emerald-500/30 text-[8px] font-mono text-emerald-600 dark:text-emerald-400">
+                  <Cpu size={8} />
+                  {deviceBadge}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 border border-zinc-300 dark:border-zinc-700 rounded-sm overflow-hidden">
+              {PRESET_OPTIONS.map((opt) => (
+                <Tooltip key={opt.key}>
+                  <TooltipTrigger asChild>
+                    <button
+                      onClick={() => onChangePreset(opt.key)}
+                      className={`py-0.5 text-[8px] uppercase tracking-wider font-mono border-r border-zinc-300 dark:border-zinc-700 last:border-r-0 transition-colors cursor-pointer ${
+                        preset === opt.key
+                          ? 'bg-zinc-800 dark:bg-zinc-200 text-zinc-100 dark:text-zinc-900 font-semibold'
+                          : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>{opt.hint}</TooltipContent>
+                </Tooltip>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Landmark list grouped by region */}
         <div className="flex-1 overflow-y-auto scrollbar-thin">

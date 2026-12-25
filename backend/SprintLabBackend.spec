@@ -48,6 +48,7 @@ a = Analysis(
         'numpy.core._methods',
         'numpy.lib.format',
         'rtmlib',
+        'pose_engine',
     ],
     hookspath=[],
     hooksconfig={},

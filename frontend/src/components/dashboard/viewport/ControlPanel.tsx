@@ -1,7 +1,7 @@
 import { Scissors } from 'lucide-react';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import type { CalibrationData } from './CalibrationAndMeasurements/CalibrationOverlay';
-import type { LandmarkerStatus } from './PoseEngine/usePoseLandmarker';
+import type { BackendInfo, LandmarkerStatus } from './PoseEngine/usePoseLandmarker';
 import type { Stage } from '../UIContext';
 import { IconBtn, Readout, Separator } from './controls/shared';
 import { Timeline } from './controls/Timeline';
@@ -38,6 +38,7 @@ interface ControlPanelProps {
   onTogglePose: () => void;
   poseStatus: LandmarkerStatus;
   backendReachable?: boolean;
+  backendInfo?: BackendInfo | null;
   showPosePanel: boolean;
   onTogglePosePanel: () => void;
   showTrimCropPanel: boolean;
@@ -84,6 +85,7 @@ export function ControlPanel({
   onTogglePose,
   poseStatus,
   backendReachable = false,
+  backendInfo = null,
   showPosePanel,
   onTogglePosePanel,
   showTrimCropPanel,
@@ -209,6 +211,7 @@ export function ControlPanel({
                 onTogglePose={onTogglePose}
                 poseStatus={poseStatus}
                 backendReachable={backendReachable}
+                backendInfo={backendInfo}
                 showPosePanel={showPosePanel}
                 onTogglePosePanel={onTogglePosePanel}
               />

@@ -4,3 +4,5 @@ python-multipart==0.0.22
 rtmlib==0.0.15
 opencv-python-headless==4.13.0.92
 numpy==1.26.4
+onnxruntime-directml==1.24.4; sys_platform == "win32"
+onnxruntime==1.24.3; sys_platform != "win32"

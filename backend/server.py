@@ -3,16 +3,15 @@ import logging
 import os
 import tempfile
 import threading
-import time
-from collections import deque
 from contextlib import asynccontextmanager
+from typing import Dict
 
 import cv2
-import numpy as np
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from rtmlib import PoseTracker, Wholebody3d
+
+from pose_engine import DEFAULT_PRESET, PRESETS, PoseEngine, detect_execution_provider
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("sprintlab")
@@ -20,37 +19,36 @@ logger = logging.getLogger("sprintlab")
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 CHUNK_SIZE = 1024 * 1024  # 1 MB
 MAX_UPLOAD_BYTES = int(os.environ.get("SPRINTLAB_MAX_UPLOAD_MB", "500")) * 1024 * 1024
-DEFAULT_KPTS = 133  # Wholebody3d keypoint count
 
-_tracker = None
-_tracker_init_lock = threading.Lock()
+_engines: Dict[str, PoseEngine] = {}
+_engine_init_lock = threading.Lock()
 _inference_lock = threading.Lock()
 
 
-def get_tracker():
-    """Lazily initialise and warm up the PoseTracker (thread-safe)."""
-    global _tracker
-    if _tracker is None:
-        with _tracker_init_lock:
-            if _tracker is None:
-                logger.info("Initialising Wholebody3d PoseTracker...")
-                t = PoseTracker(
-                    Wholebody3d,
-                    det_frequency=7,
-                    tracking=False,
-                    backend="onnxruntime",
-                    device="cpu",
+def get_engine(preset: str = DEFAULT_PRESET) -> PoseEngine:
+    """Lazily initialise and cache a PoseEngine for the requested preset (thread-safe)."""
+    if preset not in PRESETS:
+        raise ValueError(f"Unknown preset '{preset}'. Allowed: {sorted(PRESETS)}")
+    engine = _engines.get(preset)
+    if engine is None:
+        with _engine_init_lock:
+            engine = _engines.get(preset)
+            if engine is None:
+                logger.info("Initialising PoseEngine (preset=%s)...", preset)
+                engine = PoseEngine(preset=preset)
+                _engines[preset] = engine
+                logger.info(
+                    "PoseEngine ready (preset=%s, device=%s, provider=%s)",
+                    preset,
+                    engine.device_info["device"],
+                    engine.device_info["provider"],
                 )
-                blank = np.zeros((64, 64, 3), dtype=np.uint8)
-                t(blank)
-                _tracker = t
-                logger.info("Wholebody3d ready")
-    return _tracker
+    return engine
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    get_tracker()
+    get_engine(DEFAULT_PRESET)
     yield
 
 
@@ -72,11 +70,34 @@ app.add_middleware(
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    engine = _engines.get(DEFAULT_PRESET)
+    if engine is not None:
+        dev_info = engine.device_info
+    else:
+        try:
+            dev_info = detect_execution_provider()
+        except Exception:
+            dev_info = {"device": "cpu", "provider": "CPUExecutionProvider"}
+    return {
+        "status": "ok",
+        "device": dev_info["device"],
+        "provider": dev_info["provider"],
+        "default_preset": DEFAULT_PRESET,
+        "presets": list(PRESETS.keys()),
+    }
 
 
 @app.post("/infer/video")
-async def infer_video(file: UploadFile = File(...)):
+async def infer_video(
+    file: UploadFile = File(...),
+    preset: str = Query(DEFAULT_PRESET),
+):
+    if preset not in PRESETS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported preset '{preset}'. Allowed: {list(PRESETS.keys())}",
+        )
+
     raw_name = file.filename or "video.mp4"
     ext = os.path.splitext(raw_name)[1].lower()
     if not ext:
@@ -118,104 +139,22 @@ async def infer_video(file: UploadFile = File(...)):
             os.unlink(tmp_path)
         raise HTTPException(status_code=400, detail="Uploaded video file is empty")
 
-    cap = cv2.VideoCapture(tmp_path)
-    if not cap.isOpened():
-        cap.release()
+    # Validate the video can be opened before starting the SSE stream
+    probe = cv2.VideoCapture(tmp_path)
+    opened = probe.isOpened()
+    probe.release()
+    if not opened:
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise HTTPException(status_code=400, detail="Could not open video file")
 
     def stream():
         try:
-            fps = cap.get(cv2.CAP_PROP_FPS)
-            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-
-            if fps <= 0:
-                fps = 30.0
-
-            frames_data = []
-            frame_idx = 0
-            n_kpts = DEFAULT_KPTS
-            start_time = time.time()
-            fps_window = deque(maxlen=30)
-
-            tracker = get_tracker()
-
+            engine = get_engine(preset)
             with _inference_lock:
-                if hasattr(tracker, "reset"):
-                    tracker.reset()
-
-                while cap.isOpened():
-                    success, frame = cap.read()
-                    if not success:
-                        break
-
-                    frame_start = time.time()
-
-                    # Wholebody3d returns: keypoints_3d, scores, keypoints_simcc, keypoints_2d
-                    keypoints_2d = []
-                    keypoints_3d = []
-                    scores = []
-                    try:
-                        res = tracker(frame)
-                        if isinstance(res, tuple) and len(res) == 4:
-                            keypoints_3d, scores, _simcc, keypoints_2d = res
-                    except Exception:
-                        logger.warning("Pose inference failed on frame %d", frame_idx, exc_info=True)
-
-                    # Wire format per frame:
-                    # 2D section: [x0,y0,s0,  x1,y1,s1,  ...] for all N keypoints
-                    # 3D section: [x0,y0,z0,  x1,y1,z1,  ...] for all N keypoints
-                    # Packed as a single flat list: 2D first, then 3D.
-                    if len(keypoints_2d) > 0 and len(keypoints_3d) > 0 and len(scores) > 0:
-                        kp2 = keypoints_2d[0]  # (N, 2)
-                        kp3 = keypoints_3d[0]  # (N, 3)
-                        sc = scores[0]         # (N,)
-
-                        flat2d = []
-                        for (x, y), s in zip(kp2, sc):
-                            flat2d.extend([float(x), float(y), float(s)])
-
-                        flat3d = []
-                        for (x, y, z) in kp3:
-                            flat3d.extend([float(x), float(y), float(z)])
-
-                        flat = flat2d + flat3d
-                        n_kpts = len(sc)
-                    else:
-                        # No detection — zeros. Will be filled client-side.
-                        n_kpts = DEFAULT_KPTS
-                        flat = [0.0] * (n_kpts * 3 + n_kpts * 3)
-
-                    frames_data.append(flat)
-
-                    frame_time = time.time() - frame_start
-                    fps_window.append(frame_time)
-                    elapsed = time.time() - start_time
-
-                    avg_frame_time = sum(fps_window) / len(fps_window)
-                    real_fps = 1.0 / avg_frame_time if avg_frame_time > 0 else 0.0
-                    remaining = max(0, total_frames - frame_idx - 1)
-                    eta = remaining / real_fps if real_fps > 0 else 0.0
-                    pct = (
-                        min(100.0, round((frame_idx + 1) / total_frames * 100, 1))
-                        if total_frames > 0
-                        else 0.0
-                    )
-
-                    yield (
-                        f"data: {json.dumps({'type': 'progress', 'frame': frame_idx, 'total': max(0, total_frames - 1), 'pct': pct, 'fps': round(real_fps, 2), 'elapsed': round(elapsed, 1), 'eta': round(eta, 1)})}\n\n"
-                    )
-
-                    frame_idx += 1
-
-            yield (
-                f"data: {json.dumps({'type': 'result', 'fps': fps, 'frame_width': width, 'frame_height': height, 'total_frames': len(frames_data), 'n_kpts': n_kpts, 'frames': frames_data})}\n\n"
-            )
+                for event in engine.infer_video_stream(tmp_path):
+                    yield f"data: {json.dumps(event)}\n\n"
         finally:
-            cap.release()
             if tmp_path and os.path.exists(tmp_path):
                 os.unlink(tmp_path)
 

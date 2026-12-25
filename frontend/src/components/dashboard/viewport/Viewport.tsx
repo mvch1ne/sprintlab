@@ -67,6 +67,9 @@ export const Viewport = () => {
     totalFrames: poseTotalFrames,
     poseFps,
     backendReachable,
+    backendInfo,
+    preset: posePreset,
+    setPreset: setPosePreset,
     getKeypoints,
     analyseVideo,
     reset: resetPose,
@@ -271,12 +274,12 @@ export const Viewport = () => {
     title: video.videoMeta?.title ?? 'clip',
   });
 
-  // ── Trigger pose analysis when enabled ─────────────────────────────────
+  // ── Trigger pose analysis when enabled or preset changes ───────────────
   useEffect(() => {
     if (!poseEnabled || !video.videoMeta?.src) return;
-    analyseVideo(video.videoMeta.src, video.videoMeta.title);
+    analyseVideo(video.videoMeta.src, video.videoMeta.title, posePreset);
     return () => resetPose();
-  }, [poseEnabled, video.videoMeta?.src, video.videoMeta?.title, analyseVideo, resetPose]);
+  }, [poseEnabled, posePreset, video.videoMeta?.src, video.videoMeta?.title, analyseVideo, resetPose]);
 
   // ── Reset sprint analysis ──────────────────────────────────────────────
   const resetSprintAnalysis = useCallback(() => {
@@ -403,14 +406,18 @@ export const Viewport = () => {
 
   useEffect(() => {
     if (!poseEnabled) { clearStatus('pose'); return; }
-    if (poseStatus === 'ready') setStatus('pose', 'pose', 'active', { accent: 'emerald' });
+    if (poseStatus === 'ready') setStatus('pose', 'pose', `active (${posePreset})`, { accent: 'emerald' });
     else if (poseStatus === 'error') setStatus('pose', 'pose', 'error — is the server running?', { accent: 'red' });
     else if (poseProgress) {
-      const { frame, total, pct, fps: ifps, eta } = poseProgress;
-      const etaStr = eta < 60 ? `${Math.round(eta)}s` : `${Math.floor(eta / 60)}m ${Math.round(eta % 60)}s`;
-      setStatus('pose', 'pose', `analysing  ${frame} / ${total}  (${pct}%)  ·  ${ifps} fps  ·  eta ${etaStr}`, { accent: 'amber', pulse: true });
+      const { frame, total, pct, fps: ifps, eta, phase } = poseProgress;
+      if (phase === 'tracking') {
+        setStatus('pose', 'pose', `tracking athlete… (${pct}%)`, { accent: 'amber', pulse: true });
+      } else {
+        const etaStr = eta < 60 ? `${Math.round(eta)}s` : `${Math.floor(eta / 60)}m ${Math.round(eta % 60)}s`;
+        setStatus('pose', 'pose', `analysing  ${frame} / ${total}  (${pct}%)  ·  ${ifps} fps  ·  eta ${etaStr}`, { accent: 'amber', pulse: true });
+      }
     } else setStatus('pose', 'pose', 'uploading…', { accent: 'amber', pulse: true });
-  }, [poseEnabled, poseStatus, poseProgress, setStatus, clearStatus]);
+  }, [poseEnabled, poseStatus, poseProgress, posePreset, setStatus, clearStatus]);
 
   useEffect(() => {
     if (zoomTransform.scale > 1) setStatus('zoom', 'zoom', `${zoomTransform.scale.toFixed(1)}×`, { accent: 'sky' });
@@ -952,6 +959,9 @@ export const Viewport = () => {
                   onToggleLandmark={handleToggleLandmark}
                   onToggleRegion={handleToggleRegion}
                   onClose={() => setShowPosePanel(false)}
+                  preset={posePreset}
+                  onChangePreset={setPosePreset}
+                  backendInfo={backendInfo}
                 />
               </div>
             )}
@@ -1033,6 +1043,7 @@ export const Viewport = () => {
           onTogglePose={() => setPoseEnabled((v) => !v)}
           poseStatus={poseStatus}
           backendReachable={backendReachable}
+          backendInfo={backendInfo}
           showPosePanel={showPosePanel}
           onTogglePosePanel={() => setShowPosePanel((v) => !v)}
           showTrimCropPanel={trimCrop.showTrimCropPanel}

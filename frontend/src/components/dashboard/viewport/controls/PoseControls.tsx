@@ -1,12 +1,17 @@
 import { ScanLine, Settings2 } from 'lucide-react';
 import { IconBtn } from './shared';
-import type { LandmarkerStatus } from '../PoseEngine/usePoseLandmarker';
+import {
+  formatDeviceBadge,
+  type BackendInfo,
+  type LandmarkerStatus,
+} from '../PoseEngine/usePoseLandmarker';
 
 interface PoseControlsProps {
   poseEnabled: boolean;
   onTogglePose: () => void;
   poseStatus: LandmarkerStatus;
   backendReachable?: boolean;
+  backendInfo?: BackendInfo | null;
   showPosePanel: boolean;
   onTogglePosePanel: () => void;
   disabled?: boolean;
@@ -17,9 +22,17 @@ export function PoseControls({
   onTogglePose,
   poseStatus,
   backendReachable = false,
+  backendInfo = null,
   showPosePanel,
   onTogglePosePanel,
 }: PoseControlsProps) {
+  const deviceBadge = formatDeviceBadge(backendInfo);
+  const backendTitle = backendReachable
+    ? deviceBadge
+      ? `Backend ready (${deviceBadge})`
+      : 'Backend ready'
+    : 'Backend unreachable';
+
   return (
     <>
       <div className="relative">
@@ -47,14 +60,14 @@ export function PoseControls({
           className={`absolute top-0 right-0 w-1.5 h-1.5 rounded-full border border-zinc-900 ${
             backendReachable ? 'bg-emerald-400' : 'bg-zinc-600'
           }`}
-          title={backendReachable ? 'Backend ready' : 'Backend unreachable'}
+          title={backendTitle}
         />
       </div>
 
       <IconBtn
         onClick={onTogglePosePanel}
         tooltip={
-          showPosePanel ? 'Hide landmark config' : 'Configure landmarks'
+          showPosePanel ? 'Hide pose & landmark config' : 'Configure pose & landmarks'
         }
         active={showPosePanel}
         disabled={!poseEnabled}

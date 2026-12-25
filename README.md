@@ -46,7 +46,7 @@ A pre-built Windows installer is available on the [**Releases page**](https://gi
 
 ## Features
 
-- **AI Pose Estimation** — 133-keypoint whole-body pose tracking via RTMLib (MMPose Wholebody3d), streamed from the backend as Server-Sent Events so you see real-time progress as each frame is processed
+- **AI Pose Estimation** — Hardware-accelerated 2D pose estimation via ONNX Runtime (DirectML GPU on Windows, CUDA, CoreML on macOS, or tuned multi-threaded CPU) with global primary-athlete tracking and batched RTMPose SimCC inference. Choose between **Fast** (RTMPose-M Halpe-26, 23 body+feet kpts), **Accurate** (RTMPose-X Halpe-26, 23 high-res body+feet kpts, default), and **Wholebody** (RTMW-L 2D, 133 kpts incl. hands), streamed over Server-Sent Events
 - **Ground Contact Detection** — Automatic detection of foot touchdown and liftoff events, with contact time, flight time, and step frequency computed per stride. Contacts are editable and can also be placed manually
 - **Joint Angle Tracking** — Per-frame interior angles for hip, knee, ankle, shoulder, elbow, and wrist on both sides, plus segment inclinations for torso, thigh, and shin — all smoothed and differentiated to give angular velocity and acceleration
 - **Center of Mass Trajectory** — Hip-midpoint displacement, horizontal speed, acceleration, and cumulative distance travelled, all in real-world metres once calibrated
@@ -92,9 +92,9 @@ A pre-built Windows installer is available on the [**Releases page**](https://gi
 │  GET  /health         — readiness probe                      │
 │  POST /infer/video    — SSE: progress + keypoint data        │
 │                                                              │
-│  OpenCV → frame extraction                                   │
-│  RTMLib Wholebody3d → 133 keypoints × N frames               │
-│  ONNX Runtime → CPU inference                                │
+│  OpenCV → sparse keyframe detection + global athlete track  │
+│  Batched RTMPose 2D (Halpe-26 / RTMW) → 23 or 133 kpts      │
+│  ONNX Runtime → GPU (DirectML/CUDA/CoreML) or tuned CPU     │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -130,9 +130,9 @@ Video trimming, cropping, and export are handled entirely in the browser using F
 | Concern           | Library / Tool                         |
 | ----------------- | -------------------------------------- |
 | Framework         | FastAPI (async)                        |
-| Pose estimation   | RTMLib — MMPose Wholebody3d (133 kpts) |
-| Video I/O         | OpenCV                                 |
-| Inference runtime | ONNX Runtime (CPU)                     |
+| Pose estimation   | Batched 2D RTMPose (Halpe-26 / RTMW via ONNX) |
+| Video I/O         | OpenCV                                        |
+| Inference runtime | ONNX Runtime (DirectML / CUDA / CoreML / CPU) |
 | Testing           | pytest · pytest-asyncio · httpx        |
 
 ---
@@ -392,12 +392,17 @@ npm run electron:pack   # fast unpackaged build in dist-electron/
 
 ### 1. Upload and Inference
 
-Upload an MP4 video. The frontend POSTs it to `POST /infer/video`. The backend opens the file with OpenCV, passes each frame through RTMLib's Wholebody3d model, and streams two types of SSE events:
+Upload an MP4 video. The frontend POSTs it to `POST /infer/video?preset=accurate` (presets: `fast`, `accurate`, `wholebody`). The backend runs a two-pass pipeline:
 
-- **`progress`** — sent after each frame: `{ frame, total, pct, fps, elapsed, eta }`
-- **`result`** — sent once at the end: `{ fps, frame_width, frame_height, total_frames, n_kpts, frames }`
+1. **Tracking pass** — sparse keyframe YOLOX person detection links tracks globally across the clip and selects the primary moving foreground athlete (ignoring spectators/bystanders), then smoothly interpolates per-frame athlete bounding boxes.
+2. **Batched pose pass** — runs batched 2D RTMPose SimCC inference on the single tracked athlete using GPU acceleration (DirectML on Windows, CUDA, CoreML on macOS) or tuned CPU threads (`SPRINTLAB_DEVICE=auto|cuda|dml|coreml|cpu`), with automatic low-confidence bbox refinement.
 
-Each frame in `frames` is a flat array of `n_kpts × 6` floats: `[x0, y0, s0, x1, y1, s1, ...]` (2D coords + confidence score) followed by `[x0, y0, z0, ...]` (3D coords). The frontend splits at `n_kpts × 3` and stores both.
+The backend streams two types of SSE events:
+
+- **`progress`** — throttled updates: `{ phase, frame, total, pct, fps, elapsed, eta }`
+- **`result`** — sent once at the end: `{ fps, frame_width, frame_height, total_frames, n_kpts, preset, device, frames }`
+
+Each frame in `frames` is a flat array of `n_kpts × 3` floats: `[x0, y0, s0, x1, y1, s1, ...]` (2D coords + confidence score). Halpe-26 (`fast` / `accurate`) is remapped to canonical 23 body+feet keypoints (`0–22`).
 
 ### 2. Calibration
 

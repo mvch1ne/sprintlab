@@ -257,21 +257,26 @@ export const Telemetry = () => {
               onSeekToFrame={seek}
             />
 
-            <SectionHead label="Wrist (interior)" color="#38bdf8" />
-            <JointRow
-              label="Left wrist"
-              series={metrics.leftWrist}
-              frame={f}
-              color={LC}
-              onSeekToFrame={seek}
-            />
-            <JointRow
-              label="Right wrist"
-              series={metrics.rightWrist}
-              frame={f}
-              color={RC}
-              onSeekToFrame={seek}
-            />
+            {(metrics.leftWrist.angle.some((v) => v !== 0) ||
+              metrics.rightWrist.angle.some((v) => v !== 0)) && (
+              <>
+                <SectionHead label="Wrist (interior)" color="#38bdf8" />
+                <JointRow
+                  label="Left wrist"
+                  series={metrics.leftWrist}
+                  frame={f}
+                  color={LC}
+                  onSeekToFrame={seek}
+                />
+                <JointRow
+                  label="Right wrist"
+                  series={metrics.rightWrist}
+                  frame={f}
+                  color={RC}
+                  onSeekToFrame={seek}
+                />
+              </>
+            )}
 
             <SectionHead label="Trunk" color="#fb923c" />
             <JointRow
