@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import type { CoMEvent } from '../components/dashboard/VideoContext';
 import type { Keypoint } from '../components/dashboard/viewport/PoseEngine/usePoseLandmarker';
+import { computeSegmentalCoM } from '../components/dashboard/sprintMath';
 
 /**
  * Manages Centre of Mass display toggle and recorded CoM events.
@@ -21,12 +22,11 @@ export function useCoM(
   const recordEvent = useCallback(() => {
     const frame = currentFrameRef.current;
     const kp = getKeypointsRef.current(frame);
-    const lHip = kp[11];
-    const rHip = kp[12];
-    if (!lHip || !rHip || lHip.score < 0.35 || rHip.score < 0.35) return;
+    const comPt = computeSegmentalCoM(kp, 0.35);
+    if (!comPt) return;
     const newEvent: CoMEvent = {
       frame,
-      comSite: { x: (lHip.x + rHip.x) / 2, y: (lHip.y + rHip.y) / 2 },
+      comSite: comPt,
     };
     setComEvents((prev) => [...prev, newEvent]);
   }, [currentFrameRef]);

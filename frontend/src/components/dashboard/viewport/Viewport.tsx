@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
-import { FilePlayIcon, Clock, Upload, Layers, Box, Pencil, Eye, EyeOff, Zap, Activity, Scaling } from 'lucide-react';
+import { FilePlayIcon, Clock, Upload, Layers, Box, Pencil, Eye, EyeOff, Zap, Activity, Scaling, ZoomIn, ZoomOut, Hand } from 'lucide-react';
 import { VideoLayer } from './VideoLayer';
 import { ControlPanel } from './ControlPanel';
 import { StageBar } from './StageBar';
@@ -93,6 +93,28 @@ export const Viewport = () => {
   const totalFrames = poseTotalFrames > 0 ? poseTotalFrames : (video.videoMeta?.totalFrames ?? 0);
   const currentTime = totalFrames > 0 ? video.currentFrame / fps : 0;
 
+  // ── VideoContext (read sprintDirection early for metrics) ──────────────
+  const ctxSetFrame = useSetCurrentFrame();
+  const {
+    setFps: ctxSetFps,
+    setTotalFrames: ctxSetTotal,
+    setCalibration: ctxSetCal,
+    setMetrics: ctxSetMetrics,
+    setSeekToFrame: ctxSetSeekToFrame,
+    setDeleteContact: ctxSetDeleteContact,
+    setEditContact: ctxSetEditContact,
+    setComEvents: ctxSetComEvents,
+    setShowCoMEvents: ctxSetShowCoMEvents,
+    setSprintStart: ctxSetSprintStart,
+    setSprintFinish: ctxSetSprintFinish,
+    setSprintMode: ctxSetSprintMode,
+    setConfirmedSprintStart: ctxSetConfirmedSprintStart,
+    setProposedSprintStart: ctxSetProposedSprintStart,
+    sprintMode,
+    sprintDirection,
+    setSprintDirection: ctxSetSprintDirection,
+  } = useVideoContext();
+
   // ── Sprint metrics ──────────────────────────────────────────────────────
   const metrics = useSprintMetrics(
     getKeypoints,
@@ -102,6 +124,7 @@ export const Viewport = () => {
     poseFrameW,
     poseFrameH,
     flipH,
+    sprintDirection,
   );
 
   // ── Sprint markers & contacts ───────────────────────────────────────────
@@ -135,6 +158,10 @@ export const Viewport = () => {
   const {
     mainRef: zoomMainRef,
     transform: zoomTransform,
+    panMode,
+    togglePanMode,
+    zoomIn,
+    zoomOut,
     onPointerDown: zoomPointerDown,
     onPointerMove: zoomPointerMove,
     onPointerUp: zoomPointerUp,
@@ -163,26 +190,6 @@ export const Viewport = () => {
   });
 
   // ── Publish to VideoContext ─────────────────────────────────────────────
-  const ctxSetFrame = useSetCurrentFrame();
-  const {
-    setFps: ctxSetFps,
-    setTotalFrames: ctxSetTotal,
-    setCalibration: ctxSetCal,
-    setMetrics: ctxSetMetrics,
-    setSeekToFrame: ctxSetSeekToFrame,
-    setDeleteContact: ctxSetDeleteContact,
-    setEditContact: ctxSetEditContact,
-    setComEvents: ctxSetComEvents,
-    setShowCoMEvents: ctxSetShowCoMEvents,
-    setSprintStart: ctxSetSprintStart,
-    setSprintFinish: ctxSetSprintFinish,
-    setSprintMode: ctxSetSprintMode,
-    setConfirmedSprintStart: ctxSetConfirmedSprintStart,
-    setProposedSprintStart: ctxSetProposedSprintStart,
-    sprintMode,
-    sprintDirection,
-    setSprintDirection: ctxSetSprintDirection,
-  } = useVideoContext();
 
   useEffect(() => { ctxSetDeleteContact(sprint.deleteContact); return () => ctxSetDeleteContact(null); }, [sprint.deleteContact, ctxSetDeleteContact]);
   useEffect(() => { ctxSetEditContact(sprint.editContact); return () => ctxSetEditContact(null); }, [sprint.editContact, ctxSetEditContact]);
@@ -484,14 +491,43 @@ export const Viewport = () => {
                   <Clock className="h-2.5 w-2.5" />
                   {fps % 1 === 0 ? fps : fps.toFixed(3)} fps
                 </span>
-                {zoomLabel && (
+                <div className="flex items-center border border-zinc-300 dark:border-zinc-700 rounded-sm overflow-hidden">
+                  <button
+                    onClick={zoomOut}
+                    disabled={zoomTransform.scale <= 1}
+                    title="Zoom out"
+                    className="px-1 h-3.5 flex items-center text-zinc-500 hover:text-zinc-200 disabled:opacity-30 cursor-pointer border-r border-zinc-300 dark:border-zinc-700"
+                  >
+                    <ZoomOut className="h-2.5 w-2.5" />
+                  </button>
                   <button
                     onClick={zoomResetTransform}
-                    className="text-sky-500 hover:text-sky-400 border border-sky-600/40 px-1 py-px rounded-sm transition-colors cursor-pointer"
+                    title="Reset zoom"
+                    className={`px-1 h-3.5 text-[9px] tabular-nums cursor-pointer border-r border-zinc-300 dark:border-zinc-700 ${
+                      zoomLabel ? 'text-sky-400' : 'text-zinc-500'
+                    }`}
                   >
-                    {zoomLabel} ✕
+                    {zoomLabel ?? '1.0×'}
                   </button>
-                )}
+                  <button
+                    onClick={zoomIn}
+                    disabled={zoomTransform.scale >= 8}
+                    title="Zoom in"
+                    className="px-1 h-3.5 flex items-center text-zinc-500 hover:text-zinc-200 disabled:opacity-30 cursor-pointer border-r border-zinc-300 dark:border-zinc-700"
+                  >
+                    <ZoomIn className="h-2.5 w-2.5" />
+                  </button>
+                  <button
+                    onClick={togglePanMode}
+                    disabled={zoomTransform.scale <= 1}
+                    title="Toggle pan drag mode"
+                    className={`px-1 h-3.5 flex items-center cursor-pointer disabled:opacity-30 ${
+                      panMode ? 'bg-sky-600/25 text-sky-400' : 'text-zinc-500 hover:text-zinc-200'
+                    }`}
+                  >
+                    <Hand className="h-2.5 w-2.5" />
+                  </button>
+                </div>
               </>
             )}
           </div>
@@ -611,7 +647,7 @@ export const Viewport = () => {
         ref={zoomMainRef}
         className="flex-1 border border-zinc-400 dark:border-zinc-600 overflow-hidden relative bg-black select-none"
         style={{
-          cursor: toolActive ? 'crosshair' : zoomTransform.scale > 1 ? 'grab' : 'default',
+          cursor: panMode && zoomTransform.scale > 1 ? 'grab' : toolActive ? 'crosshair' : zoomTransform.scale > 1 ? 'grab' : 'default',
           touchAction: 'none',
         }}
         onDragOver={(e) => { e.preventDefault(); }}

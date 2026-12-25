@@ -22,7 +22,9 @@ describe('detectContacts', () => {
     expect(events[0].foot).toBe('left');
     expect(events[0].contactFrame).toBe(10);
     expect(events[0].liftFrame).toBe(20);
-    expect(events[0].contactTime).toBeCloseTo(10 / FPS, 5);
+    // With sub-frame crossing on a 10-frame step window (10..19), refined duration is ~9.2/FPS
+    expect(events[0].contactTime).toBeGreaterThan(8.5 / FPS);
+    expect(events[0].contactTime).toBeLessThanOrEqual(10.5 / FPS);
   });
 
   it('ignores contacts shorter than 50 ms', () => {
@@ -116,7 +118,8 @@ describe('detectContacts', () => {
 
     const leftC = detectContacts(lPts, lPts, FPS, 'left', com, [], scaleOps);
     const rightC = detectContacts(rPts, rPts, FPS, 'right', com, [], scaleOps);
-    const merged = recomputeStepMetrics([...leftC, ...rightC], FPS, scaleOps, 50);
+    const comX = Array.from({ length: 50 }, (_, i) => i * 0.25);
+    const merged = recomputeStepMetrics([...leftC, ...rightC], FPS, scaleOps, 50, comX);
 
     expect(merged.map((c) => `${c.foot}-${c.contactFrame}`)).toEqual([
       'left-10',
@@ -125,14 +128,21 @@ describe('detectContacts', () => {
     ]);
     // Step 1 uses startLineX = 50 -> (150 - 50) / 100 = 1.0 m
     expect(merged[0].stepLength).toBeCloseTo(1.0, 5);
+    expect(merged[0].strideLength).toBeNull();
     expect(merged[0].flightTimeBefore).toBe(0);
+    expect(merged[0].contactLength).toBeGreaterThan(0.9);
     // Step 2 (right at f20, x=350) vs Step 1 (left lift f15, x=150)
     expect(merged[1].stepLength).toBeCloseTo(2.0, 5);
-    expect(merged[1].stepFrequency).toBeCloseTo(FPS / 10, 5);
-    expect(merged[1].flightTimeBefore).toBeCloseTo(5 / FPS, 5);
-    // Step 3 (left at f30, x=550) vs Step 2 (right lift f25, x=350)
+    expect(merged[1].stepFrequency).toBeCloseTo(FPS / 10, 1);
+    expect(merged[1].flightTimeBefore).toBeGreaterThan(4.5 / FPS);
+    expect(merged[1].dutyFactor).toBeGreaterThan(0.3);
+    expect(merged[1].dutyFactor).toBeLessThan(0.7);
+    expect(merged[1].rsiSprint).toBeGreaterThan(0.5);
+    expect(merged[1].flightDistance).toBeGreaterThan(1.0);
+    // Step 3 (left at f30, x=550) vs Step 2 (right lift f25, x=350) + Stride vs Step 1 (x=150)
     expect(merged[2].stepLength).toBeCloseTo(2.0, 5);
-    expect(merged[2].stepFrequency).toBeCloseTo(FPS / 10, 5);
-    expect(merged[2].flightTimeBefore).toBeCloseTo(5 / FPS, 5);
+    expect(merged[2].strideLength).toBeCloseTo(4.0, 5);
+    expect(merged[2].stepFrequency).toBeCloseTo(FPS / 10, 1);
+    expect(merged[2].flightTimeBefore).toBeGreaterThan(4.5 / FPS);
   });
 });

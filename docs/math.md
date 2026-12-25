@@ -148,7 +148,7 @@ $$\theta_{ABC} = \arccos\!\left(\max\!\left(-1,\,\min\!\left(1,\,\frac{\vec{BA} 
 | Ankle | Knee | Ankle | Toe |
 | Shoulder | Elbow | Shoulder | Hip |
 | Elbow | Shoulder | Elbow | Wrist |
-| Wrist | Elbow | Wrist | *(proxy toe)* |
+| Wrist | Elbow | Wrist | Middle Finger MCP (idx 100 / 121) |
 
 ---
 
@@ -190,55 +190,16 @@ For these segments, "vertical" is the reference state — an upright torso and a
 
 ---
 
-## Box Smoothing — `smooth`
+## Signal Processing — Kalman + RTS & Savitzky-Golay (`buildSeries`)
 
-A symmetric box (moving average) filter of window width $w$:
+Keypoints with score $< 0.35$ are returned as `null`. Instead of forward-filling (which creates freeze-snap artefacts during occlusion), `buildSeries` runs:
 
-$$\hat{x}_i = \frac{1}{|\mathcal{N}(i)|} \sum_{k \in \mathcal{N}(i)} x_k$$
-
-where the neighbourhood is:
-
-$$\mathcal{N}(i) = \left\{k \in \mathbb{Z} : |k - i| \leq \left\lfloor \frac{w}{2} \right\rfloor,\ 0 \leq k < N \right\}$$
-
-The boundary condition is **shrinking window**: near the edges, only the in-bounds indices contribute, so $|\mathcal{N}(i)| < w$ for $i < \lfloor w/2 \rfloor$ or $i > N - 1 - \lfloor w/2 \rfloor$. This preserves array length and avoids zero-padding artefacts.
-
-**Applied twice** (`w = 3`) before computing velocity, giving an effective triangular (Bartlett) smoothing kernel.
+1. **Constant-velocity Kalman filter + Rauch-Tung-Striebel (RTS) backward smoother (`kalmanSmooth1D`)** — coasts smoothly through occluded frames and scales measurement variance inversely with $\text{score}^2$, with zero phase lag.
+2. **FPS-adaptive cubic Savitzky-Golay filter (`savitzkyGolay` / `sgWindowForFps`)** — fits a local degree-3 polynomial across an odd window scaled to frame rate ($\approx 0.14\,\text{s}$, clamped to $[5, 21]$ frames) to preserve sharp peak angular velocities and accelerations without box-filter attenuation.
 
 ---
 
-## Numerical Derivative — `derivative`
-
-Central-difference approximation of the first derivative, then smoothed:
-
-$$\dot{x}_i = \frac{x_{i+1} - x_{i-1}}{2} \cdot f_s, \qquad 1 \leq i \leq N-2$$
-
-Boundary frames use one-sided replication:
-
-$$\dot{x}_0 = \dot{x}_1, \qquad \dot{x}_{N-1} = \dot{x}_{N-2}$$
-
-The result is smoothed with a box filter ($w = 5$) to suppress noise amplification.
-
-**Applied twice** to obtain:
-- **Velocity** $\dot{\theta}$ from angles (deg/s)
-- **Acceleration** $\ddot{\theta}$ from velocity (deg/s²)
-
----
-
-## Null Filling — `buildSeries`
-
-Keypoints with score $< 0.35$ are returned as `null`. Before any smoothing, nulls are filled using **forward-fill then backward-fill**:
-
-**Forward fill:**
-$$x_i \leftarrow x_{i-1} \quad \text{if } x_i = \text{null and } x_{i-1} \neq \text{null}$$
-
-**Backward fill (for leading nulls):**
-$$x_i \leftarrow x_{i+1} \quad \text{if } x_i = \text{null and } x_{i+1} \neq \text{null}$$
-
-If all values are null (joint never detected), the array is filled with $0$.
-
----
-
-## Ground Contact Detection
+## Ground Contact Detection & Sub-Frame Refinement
 
 Detection operates on the combined foot $y$-coordinate — the maximum (lowest point on screen) of heel $y$ and toe $y$ at each frame:
 
@@ -248,55 +209,35 @@ Let $y_{\max}$ and $y_{\min}$ be the maximum and minimum of all valid foot $y$ v
 
 $$y_{\text{floor}} = y_{\max} - 0.10 \cdot (y_{\max} - y_{\min})$$
 
-A frame $i$ is classified as **on ground** if $y_{\text{foot},i} \geq y_{\text{floor}}$.
+A frame $i$ is classified as **on ground** if $y_{\text{foot},i} \geq y_{\text{floor}}$. Gaps shorter than 4 frames are merged.
 
-**Gap filling:** consecutive on-ground windows separated by fewer than 4 frames are merged (a brief airborne detection inside a contact is treated as noise).
+At every touchdown and liftoff crossing, `findSubframeCrossing` fits a 4-point Catmull-Rom cubic spline and bisects for the exact fractional frame index, improving contact-time resolution from $\pm 33\,\text{ms}$ quantization at 30 fps to $\approx 5\text{–}10\,\text{ms}$.
 
-A contact window $[\,t_\text{start},\, t_\text{end})$ is retained only if its duration is in the sprint-plausible range:
-
-$$0.05\ \text{s} \leq \frac{t_\text{end} - t_\text{start}}{f_s} \leq 0.60\ \text{s}$$
+After merging left and right contacts chronologically, `recomputeStepMetrics` computes alternating step length, same-foot stride length, contact length, flight distance, duty factor, $\text{RSI}_{\text{sprint}}$, scissor angle at touchdown, stance thigh angular velocity at touchdown, and bilateral asymmetry indices (ASI %).
 
 ---
 
-## Distance Scaling
+## Distance Scaling & Multi-Point Polynomial Calibration
 
-All pixel distances are converted to metres using the calibration scale factor. Horizontal distances are corrected for the video aspect ratio:
+In **2-Point** calibration, horizontal and 2D distances are converted using the uniform aspect-ratio-corrected scale factor $\text{ppm}$.
 
-$$d_m = \frac{|d_{px}|}{f_w} \cdot \frac{\text{ar}}{\text{ppm}}$$
-
-For signed horizontal offsets (e.g. foot position relative to CoM):
-
-$$d_m = \frac{d_{px}}{f_w} \cdot \frac{\text{ar}}{\text{ppm}}$$
-
-For 2D Euclidean distances:
-
-$$d_m = \frac{1}{\text{ppm}} \cdot \sqrt{\left(\frac{d_{px,x}}{f_w} \cdot \text{ar}\right)^2 + \left(\frac{d_{px,y}}{f_h}\right)^2}$$
+In **Multi-Point (Lens)** calibration (`fitPolynomialCalibration` / `evalPolyMeters`), 3+ track markers with known real-world distances define:
+1. A principal running-line axis (correcting camera tilt).
+2. A 2nd-order polynomial $m(u) = c_0 + c_1 u + c_2 u^2$ along that axis (correcting radial lens distortion in the plane of motion).
 
 ---
 
-## Center of Mass Trajectory
+## Center of Mass Trajectory & Velocity Pipeline
 
-The CoM is approximated as the midpoint of the left and right hip landmarks:
+The CoM is computed per frame using a **12-segment anthropometric model** (de Leva / Dempster mass fractions across head, trunk, upper arms, forearms, thighs, shanks, and feet), automatically re-normalised over visible segments with hip-midpoint fallback.
 
-$$\text{CoM}_i = \left(\frac{x_{\text{lhip},i} + x_{\text{rhip},i}}{2},\ \frac{y_{\text{lhip},i} + y_{\text{rhip},i}}{2}\right)$$
+Horizontal CoM velocity follows a 4-stage pipeline:
+1. **Kalman + RTS smoothing** (`kalmanSmooth1D`) across occluded frames.
+2. **Direction normalisation & monotonicity pre-filter** (`monotonicPrefilter`) — interpolates physically impossible backward pose-jitter steps.
+3. **Reinsch natural cubic smoothing spline** (`smoothingSpline1D`) with discrepancy-principle smoothing ($\sum (g_i - y_i)^2 \approx N\sigma^2$) and exact analytic 1st and 2nd derivatives ($v(t)$ and signed $a(t)$).
+4. **Displacement integral check & constraint** (`validateVelocityCurve` / `applyDisplacementConstraint`) — in timed fly zones, verifies $\int v(t)\,\mathrm{d}t$ against calibrated zone distance $D$, applies the minimum-distortion uniform offset $v_{\text{corr}} = (D - \int v\,\mathrm{d}t) / T$ when error $\le 8\%$, and runs biomechanical plausibility guards ($0 \le v \le 13\,\text{m/s}$, $-9 \le a \le 7\,\text{m/s}^2$).
 
-The horizontal CoM position in metres at frame $i$:
-
-$$X_i = \frac{x_{\text{CoM},i}}{f_w} \cdot \frac{\text{ar}}{\text{ppm}}$$
-
-After smoothing ($w = 5$), the horizontal speed is the magnitude of the numerical derivative:
-
-$$v_i = \left|\dot{X}_i\right| = \left|\frac{X_{i+1} - X_{i-1}}{2} \cdot f_s\right|$$
-
-Acceleration:
-
-$$a_i = \left|\dot{v}_i\right|$$
-
-Cumulative horizontal distance travelled:
-
-$$D_i = \sum_{k=1}^{i} \frac{v_k}{f_s}$$
-
-This is a discrete Riemann sum approximating $\int_0^{t_i} v(t)\,\mathrm{d}t$.
+In Static acceleration mode, an optional **Samozino/Morin Force-Velocity Profile** (`computeForceVelocityProfile`) estimates $F_0$, $V_0$, and $P_{\max}$ from per-step CoM acceleration and aerodynamic drag.
 
 ---
 

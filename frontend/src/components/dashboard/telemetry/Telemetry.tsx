@@ -109,6 +109,9 @@ export const Telemetry = () => {
           <ContactsTab
             contacts={metrics.groundContacts}
             calibrated={cal}
+            frontSideRatio={metrics.frontSideRatio}
+            armRom={metrics.armRom}
+            asymmetry={metrics.asymmetry}
             onDelete={deleteContact}
             onEdit={editContact}
           />
@@ -119,6 +122,7 @@ export const Telemetry = () => {
           <CoMTab
             comSeries={metrics.comSeries}
             com={metrics.com}
+            contacts={metrics.groundContacts}
             frame={f}
             fps={fps}
             comEvents={showCoMEvents ? comEvents : []}

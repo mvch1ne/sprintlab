@@ -6,11 +6,28 @@ import type { GroundContactEvent } from '../useSprintMetrics';
 export function ContactsTab({
   contacts,
   calibrated,
+  frontSideRatio,
+  armRom,
+  asymmetry,
   onDelete,
   onEdit,
 }: {
   contacts: GroundContactEvent[];
   calibrated: boolean;
+  frontSideRatio?: { left: number | null; right: number | null };
+  armRom?: {
+    leftShoulder: number;
+    rightShoulder: number;
+    leftElbow: number;
+    rightElbow: number;
+  };
+  asymmetry?: {
+    gct: number | null;
+    flight: number | null;
+    stepLength: number | null;
+    contactLength: number | null;
+    shoulderRom: number | null;
+  };
   onDelete?: ((id: string) => void) | null;
   onEdit?:
     | ((id: string, contactFrame: number, liftFrame: number) => void)
@@ -44,43 +61,139 @@ export function ContactsTab({
     avg(lContacts.map((c) => c.flightTimeBefore).filter((t) => t > 0)) * 1000;
   const rFT =
     avg(rContacts.map((c) => c.flightTimeBefore).filter((t) => t > 0)) * 1000;
+  const lSL = avg(
+    lContacts.flatMap((c) => (c.stepLength != null ? [c.stepLength] : [])),
+  );
+  const rSL = avg(
+    rContacts.flatMap((c) => (c.stepLength != null ? [c.stepLength] : [])),
+  );
+  const lCL = avg(
+    lContacts.flatMap((c) => (c.contactLength != null ? [c.contactLength] : [])),
+  );
+  const rCL = avg(
+    rContacts.flatMap((c) => (c.contactLength != null ? [c.contactLength] : [])),
+  );
+
+  const fmtAsi = (v: number | null | undefined) =>
+    v != null ? `${v.toFixed(1)}%` : '—';
+  const asiClass = (v: number | null | undefined) =>
+    v != null && v > 10 ? 'text-amber-400 font-semibold' : 'text-zinc-500';
+
+  const avgScissor = (() => {
+    const arr = contacts.flatMap((c) =>
+      c.scissorAngleAtTD != null ? [c.scissorAngleAtTD] : [],
+    );
+    return arr.length ? avg(arr) : null;
+  })();
+  const avgThighVel = (() => {
+    const arr = contacts.flatMap((c) =>
+      c.stanceThighVelAtTD != null ? [Math.abs(c.stanceThighVelAtTD)] : [],
+    );
+    return arr.length ? avg(arr) : null;
+  })();
 
   return (
     <div>
       {/* Symmetry summary */}
-      <SectionHead label="Symmetry" color="#38bdf8" />
-      <div className="grid grid-cols-3 text-xs font-mono">
-        <div className="px-3 py-1.5 border-b border-r border-zinc-100 dark:border-zinc-800/60 text-zinc-500 uppercase tracking-wide" />
+      <SectionHead label="Symmetry & Asymmetry (ASI)" color="#38bdf8" />
+      <div className="grid grid-cols-4 text-xs font-mono">
+        <div className="px-2 py-1.5 border-b border-r border-zinc-100 dark:border-zinc-800/60 text-zinc-500 uppercase tracking-wide" />
         <div
-          className="px-3 py-1.5 border-b border-r border-zinc-100 dark:border-zinc-800/60 font-bold"
+          className="px-2 py-1.5 border-b border-r border-zinc-100 dark:border-zinc-800/60 font-bold"
           style={{ color: L }}
         >
           Left
         </div>
         <div
-          className="px-3 py-1.5 border-b border-zinc-100 dark:border-zinc-800/60 font-bold"
+          className="px-2 py-1.5 border-b border-r border-zinc-100 dark:border-zinc-800/60 font-bold"
           style={{ color: R }}
         >
           Right
         </div>
-        {[
-          ['GCT avg', `${lGCT.toFixed(0)}ms`, `${rGCT.toFixed(0)}ms`],
-          ['Flight avg', `${lFT.toFixed(0)}ms`, `${rFT.toFixed(0)}ms`],
-          ['Steps', String(lContacts.length), String(rContacts.length)],
-        ].map(([k, l, r]) => (
+        <div className="px-2 py-1.5 border-b border-zinc-100 dark:border-zinc-800/60 text-zinc-400 uppercase tracking-wide">
+          ASI
+        </div>
+        {(
+          [
+            ['GCT avg', `${lGCT.toFixed(0)}ms`, `${rGCT.toFixed(0)}ms`, asymmetry?.gct],
+            ['Flight avg', `${lFT.toFixed(0)}ms`, `${rFT.toFixed(0)}ms`, asymmetry?.flight],
+            [
+              'Step avg',
+              lSL > 0 ? `${lSL.toFixed(2)}${unit}` : '—',
+              rSL > 0 ? `${rSL.toFixed(2)}${unit}` : '—',
+              asymmetry?.stepLength,
+            ],
+            [
+              'C.Len avg',
+              lCL > 0 ? `${lCL.toFixed(2)}${unit}` : '—',
+              rCL > 0 ? `${rCL.toFixed(2)}${unit}` : '—',
+              asymmetry?.contactLength,
+            ],
+            ['Steps', String(lContacts.length), String(rContacts.length), null],
+          ] as const
+        ).map(([k, l, r, asi]) => (
           <Fragment key={k}>
-            <div className="px-3 py-1 border-b border-r border-zinc-100 dark:border-zinc-800/60 text-zinc-500">
+            <div className="px-2 py-1 border-b border-r border-zinc-100 dark:border-zinc-800/60 text-zinc-500">
               {k}
             </div>
-            <div className="px-3 py-1 border-b border-r border-zinc-100 dark:border-zinc-800/60 tabular-nums">
+            <div className="px-2 py-1 border-b border-r border-zinc-100 dark:border-zinc-800/60 tabular-nums">
               {l}
             </div>
-            <div className="px-3 py-1 border-b border-zinc-100 dark:border-zinc-800/60 tabular-nums">
+            <div className="px-2 py-1 border-b border-r border-zinc-100 dark:border-zinc-800/60 tabular-nums">
               {r}
+            </div>
+            <div
+              className={`px-2 py-1 border-b border-zinc-100 dark:border-zinc-800/60 tabular-nums ${asiClass(asi)}`}
+            >
+              {fmtAsi(asi)}
             </div>
           </Fragment>
         ))}
       </div>
+
+      {/* Sprint mechanics summary */}
+      {(avgScissor !== null ||
+        avgThighVel !== null ||
+        frontSideRatio ||
+        armRom) && (
+        <>
+          <SectionHead label="Sprint Mechanics" color="#a78bfa" />
+          <div className="grid grid-cols-2 text-xs font-mono border-b border-zinc-100 dark:border-zinc-800/60">
+            <div className="px-2.5 py-1.5 border-b border-r border-zinc-100 dark:border-zinc-800/60 flex justify-between gap-2">
+              <span className="text-zinc-500">Scissor @ TD</span>
+              <span className="tabular-nums text-zinc-300">
+                {avgScissor !== null ? `${avgScissor.toFixed(1)}°` : '—'}
+              </span>
+            </div>
+            <div className="px-2.5 py-1.5 border-b border-zinc-100 dark:border-zinc-800/60 flex justify-between gap-2">
+              <span className="text-zinc-500">Thigh ω @ TD</span>
+              <span className="tabular-nums text-zinc-300">
+                {avgThighVel !== null ? `${avgThighVel.toFixed(0)}°/s` : '—'}
+              </span>
+            </div>
+            <div className="px-2.5 py-1.5 border-b border-r border-zinc-100 dark:border-zinc-800/60 flex justify-between gap-2">
+              <span className="text-zinc-500">Front-side L/R</span>
+              <span className="tabular-nums text-zinc-300">
+                {frontSideRatio?.left != null
+                  ? `${frontSideRatio.left.toFixed(0)}%`
+                  : '—'}
+                {' / '}
+                {frontSideRatio?.right != null
+                  ? `${frontSideRatio.right.toFixed(0)}%`
+                  : '—'}
+              </span>
+            </div>
+            <div className="px-2.5 py-1.5 border-b border-zinc-100 dark:border-zinc-800/60 flex justify-between gap-2">
+              <span className="text-zinc-500">Sho ROM L/R</span>
+              <span className="tabular-nums text-zinc-300">
+                {armRom
+                  ? `${armRom.leftShoulder.toFixed(0)}° / ${armRom.rightShoulder.toFixed(0)}°`
+                  : '—'}
+              </span>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Step-by-step table */}
       <SectionHead label="Per-step detail" color="#38bdf8" />
@@ -96,6 +209,11 @@ export function ContactsTab({
                 'GCT',
                 'Flight',
                 'Step',
+                'Stride',
+                'C.Len',
+                'F.Dist',
+                'Duty',
+                'RSI',
                 'Freq',
                 'COM -> Foot',
               ].map((h) => (
@@ -236,6 +354,29 @@ export function ContactsTab({
                     {c.stepLength !== null
                       ? `${c.stepLength.toFixed(calibrated ? 2 : 0)}${unit}`
                       : '—'}
+                  </td>
+                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                    {c.strideLength != null
+                      ? `${c.strideLength.toFixed(calibrated ? 2 : 0)}${unit}`
+                      : '—'}
+                  </td>
+                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                    {c.contactLength != null
+                      ? `${c.contactLength.toFixed(2)}${unit}`
+                      : '—'}
+                  </td>
+                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                    {c.flightDistance != null
+                      ? `${c.flightDistance.toFixed(2)}${unit}`
+                      : '—'}
+                  </td>
+                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                    {c.dutyFactor != null
+                      ? `${(c.dutyFactor * 100).toFixed(0)}%`
+                      : '—'}
+                  </td>
+                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                    {c.rsiSprint != null ? c.rsiSprint.toFixed(2) : '—'}
                   </td>
                   <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
                     {c.stepFrequency !== null

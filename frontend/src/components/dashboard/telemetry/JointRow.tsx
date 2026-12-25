@@ -1,7 +1,7 @@
 // ── Joint row ──────────────────────────────────────────────────────────────────
 import { useCallback } from 'react';
 import { Sparkline } from './Sparkline';
-import type { JointTimeSeries } from '../useSprintMetrics';
+import { downsampleSeries, type JointTimeSeries } from '../sprintMath';
 
 export function JointRow({
   label,
@@ -19,8 +19,7 @@ export function JointRow({
 }) {
   const n = series.angle.length;
   const f = Math.min(frame, n - 1);
-  const step = Math.max(1, Math.floor(n / 100));
-  const spark = series.angle.filter((_, i) => i % step === 0);
+  const { data: spark, step } = downsampleSeries(series.angle, 100);
   const pct = n > 1 ? (f / (n - 1)) * 100 : 0;
 
   // Map downsampled sparkline index back to original frame index

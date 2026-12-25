@@ -4,6 +4,7 @@ import type { Keypoint } from './usePoseLandmarker';
 import type { GroundContactEvent } from '../../useSprintMetrics';
 import type { CoMEvent } from '../../VideoContext';
 import { LANDMARKS, CONNECTIONS, REGION_COLORS } from './poseConfig';
+import { computeSegmentalCoM } from '../../sprintMath';
 import {
   videoNormToScreen,
   screenToVideoNorm,
@@ -725,16 +726,11 @@ export const PoseOverlay = ({
       ctx.restore();
     }
 
-    // ── Centre of mass marker (live, current frame) ─────────────────────────
+    // ── Centre of mass marker (live, current frame — segmental CoM) ─────────
     if (st.showCoM && fw && fh) {
-      const lHip = kp[11];
-      const rHip = kp[12];
-      const SCORE_MIN = 0.35;
-      if (lHip && rHip && lHip.score >= SCORE_MIN && rHip.score >= SCORE_MIN) {
-        const { x: cx, y: cy } = toCanvas({
-          x: (lHip.x + rHip.x) / 2,
-          y: (lHip.y + rHip.y) / 2,
-        });
+      const comPt = computeSegmentalCoM(kp, 0.35);
+      if (comPt) {
+        const { x: cx, y: cy } = toCanvas(comPt);
         const r = 6;
         ctx.save();
         ctx.translate(cx, cy);

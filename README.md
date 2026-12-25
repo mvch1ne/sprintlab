@@ -216,7 +216,19 @@ sprintlab/
 
 ## Getting Started
 
-### Desktop App — Development Mode
+### One-Click Launch (Recommended)
+
+Start the Python pose backend, Vite frontend, and Electron desktop app together with a single click or command — closing the app window automatically stops all background services:
+
+- **Windows:** Double-click **`start.bat`** in the project root
+- **macOS / Linux:** Run **`./start.sh`**
+- **Any platform (CLI):**
+  ```bash
+  npm start          # Backend + Frontend + Electron desktop app
+  npm run start:web  # Backend + Frontend in your default browser
+  ```
+
+### Desktop App — Manual Development Mode
 
 Run the app with Electron pointing at the Vite dev server (hot reload enabled):
 

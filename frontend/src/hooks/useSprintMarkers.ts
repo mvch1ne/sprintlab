@@ -99,6 +99,7 @@ export function useSprintMarkers(opts: {
       fps,
       scaleOps,
       sprintStart?.site.x ?? null,
+      metrics?.comSeries?.xNormalized,
     );
   }, [metrics, manualContacts, deletedContactIds, fps, calibration, poseFrameW, sprintStart, com, flipH]);
 

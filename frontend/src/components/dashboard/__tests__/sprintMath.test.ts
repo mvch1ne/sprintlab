@@ -6,6 +6,21 @@ import {
   smooth,
   derivative,
   buildSeries,
+  kalmanSmooth1D,
+  sgWindowForFps,
+  savitzkyGolay,
+  findSubframeCrossing,
+  computeSegmentalCoM,
+  fitPolynomialCalibration,
+  evalPolyMeters,
+  monotonicPrefilter,
+  smoothingSpline1D,
+  validateVelocityCurve,
+  applyDisplacementConstraint,
+  checkSprintPlausibility,
+  analyzeSprintSegment,
+  asymmetryIndex,
+  computeForceVelocityProfile,
 } from '../sprintMath';
 
 // Helpers
@@ -128,5 +143,181 @@ describe('buildSeries', () => {
   it('handles all-null input without throwing', () => {
     const series = buildSeries([null, null, null, null], 30);
     expect(series.angle.every(v => v === 0)).toBe(true);
+  });
+});
+
+describe('kalmanSmooth1D', () => {
+  it('smoothly interpolates across occluded frames without freeze-snap', () => {
+    // Linear ramp 0, 10, 20, ..., 100 with frames 4..6 occluded (null)
+    const raw: (number | null)[] = Array.from({ length: 11 }, (_, i) =>
+      i >= 4 && i <= 6 ? null : i * 10,
+    );
+    const smoothed = kalmanSmooth1D(raw, 30);
+    // At frame 5, true value is 50 (forward-fill would have frozen at 30!)
+    expect(smoothed[5]).toBeGreaterThan(45);
+    expect(smoothed[5]).toBeLessThan(55);
+  });
+
+  it('returns all zeros for all-null input', () => {
+    expect(kalmanSmooth1D([null, null, null], 30)).toEqual([0, 0, 0]);
+  });
+});
+
+describe('savitzkyGolay & sgWindowForFps', () => {
+  it('scales window width with fps and stays odd within [5, 21]', () => {
+    expect(sgWindowForFps(30)).toBe(5);
+    expect(sgWindowForFps(60)).toBe(9);
+    expect(sgWindowForFps(120)).toBe(17);
+    expect(sgWindowForFps(240)).toBe(21);
+    expect(sgWindowForFps(60) % 2).toBe(1);
+  });
+
+  it('exactly recovers a quadratic polynomial and its 1st and 2nd derivatives', () => {
+    const fps = 50;
+    const dt = 1 / fps;
+    // y(t) = 2 + 3*t + 4*t^2 -> y'(t) = 3 + 8*t, y''(t) = 8
+    const ys = Array.from({ length: 25 }, (_, i) => {
+      const t = i * dt;
+      return 2 + 3 * t + 4 * t * t;
+    });
+    const sm = savitzkyGolay(ys, 7, 3, 0, dt);
+    const d1 = savitzkyGolay(ys, 7, 3, 1, dt);
+    const d2 = savitzkyGolay(ys, 7, 3, 2, dt);
+
+    expect(sm[12]).toBeCloseTo(ys[12], 5);
+    expect(d1[12]).toBeCloseTo(3 + 8 * (12 * dt), 4);
+    expect(d2[12]).toBeCloseTo(8, 3);
+  });
+});
+
+describe('findSubframeCrossing', () => {
+  it('recovers sub-frame threshold crossing on a smooth sine wave', () => {
+    // y(t) = sin(t * 0.2), crossing y = 0.5 at exact t = arcsin(0.5)/0.2 = 2.61799
+    const ys = Array.from({ length: 15 }, (_, i) => Math.sin(i * 0.2));
+    const exact = Math.asin(0.5) / 0.2;
+    const crossing = findSubframeCrossing(ys, 3, 0.5);
+    expect(Math.abs(crossing - exact)).toBeLessThan(0.02);
+  });
+});
+
+describe('computeSegmentalCoM', () => {
+  it('computes weighted centroid when full body keypoints are present', () => {
+    const kps = Array.from({ length: 23 }, () => ({ x: 100, y: 200, score: 0.9 }));
+    const com = computeSegmentalCoM(kps, 0.35);
+    expect(com).not.toBeNull();
+    expect(com!.x).toBeCloseTo(100, 5);
+    expect(com!.y).toBeCloseTo(200, 5);
+  });
+
+  it('falls back to hip midpoint when only hips are visible', () => {
+    const kps = Array.from({ length: 23 }, () => ({ x: 0, y: 0, score: 0.1 }));
+    kps[11] = { x: 40, y: 80, score: 0.9 };
+    kps[12] = { x: 60, y: 100, score: 0.9 };
+    const com = computeSegmentalCoM(kps, 0.35);
+    expect(com).toEqual({ x: 50, y: 90 });
+  });
+});
+
+describe('fitPolynomialCalibration & evalPolyMeters', () => {
+  it('fits a tilted running line with quadratic lens distortion to R² ≈ 1', () => {
+    const ar = 16 / 9;
+    // Generate 5 markers along a tilted line with slight barrel distortion: m(u) = 5 + 20*u + 2*u^2
+    const tilt = (5 * Math.PI) / 180;
+    const ax = Math.cos(tilt), ay = Math.sin(tilt);
+    const us = [-0.4, -0.2, 0, 0.2, 0.4];
+    const markers = us.map((u) => {
+      const px = 0.5 * ar + u * ax;
+      const py = 0.5 + u * ay;
+      return { x: px / ar, y: py, meters: 5 + 20 * u + 2 * u * u };
+    });
+    const poly = fitPolynomialCalibration(markers, ar);
+    expect(poly).not.toBeNull();
+    expect(poly!.rSquared).toBeCloseTo(1, 5);
+    expect(poly!.tiltDeg).toBeCloseTo(5, 2);
+
+    // Check interpolation at u = 0.1
+    const uTest = 0.1;
+    const ptTest = { x: (0.5 * ar + uTest * ax) / ar, y: 0.5 + uTest * ay };
+    expect(evalPolyMeters(ptTest, ar, poly!)).toBeCloseTo(5 + 20 * uTest + 2 * uTest * uTest, 4);
+  });
+});
+
+describe('CoM velocity pipeline (monotonicPrefilter, smoothingSpline1D, constraint, plausibility)', () => {
+  it('monotonicPrefilter removes backward jitter frames', () => {
+    const { cleaned, nCorrected } = monotonicPrefilter([0, 1, 2, 1.5, 4, 5]);
+    expect(nCorrected).toBe(1);
+    expect(cleaned[3]).toBeCloseTo(3, 5);
+    for (let i = 1; i < cleaned.length; i++) {
+      expect(cleaned[i]).toBeGreaterThanOrEqual(cleaned[i - 1]);
+    }
+  });
+
+  it('smoothingSpline1D recovers constant velocity accurately', () => {
+    const fps = 60;
+    const t = Array.from({ length: 60 }, (_, i) => i / fps);
+    const y = t.map((ti) => 8.5 * ti); // 8.5 m/s
+    const res = smoothingSpline1D(t, y, 0.015);
+    expect(res.velocity[30]).toBeCloseTo(8.5, 4);
+    expect(res.accel[30]).toBeCloseTo(0, 4);
+  });
+
+  it('applyDisplacementConstraint forces ∫v dt === D to < 1e-6', () => {
+    const t = Array.from({ length: 21 }, (_, i) => i * 0.05); // 0..1.0 s
+    const vRaw = t.map(() => 9.8); // integrates to 9.8 m
+    const D = 10.0;
+    const res = applyDisplacementConstraint(t, vRaw, D, 0, 1.0);
+    expect(Math.abs(res.dCheck - D)).toBeLessThan(1e-6);
+    expect(res.vCorrection).toBeCloseTo(0.2, 5);
+  });
+
+  it('validateVelocityCurve & checkSprintPlausibility classify and flag accurately', () => {
+    const t = [0, 0.5, 1.0];
+    expect(validateVelocityCurve(t, [10, 10, 10], 10).status).toBe('excellent');
+    expect(validateVelocityCurve(t, [9, 9, 9], 10).status).toBe('reject');
+    expect(checkSprintPlausibility(t, [8, 9, 9.5])).toEqual([]);
+    expect(checkSprintPlausibility(t, [8, 15, 9]).length).toBeGreaterThan(0);
+  });
+
+  it('analyzeSprintSegment runs end-to-end and satisfies ∫v_corrected dt = D', () => {
+    const fps = 60;
+    const t = Array.from({ length: 120 }, (_, i) => i / fps);
+    // Constant 9.0 m/s over 2s -> 18m total; fly zone 4m..14m (D = 10m)
+    const x = t.map((ti) => 9.0 * ti);
+    const res = analyzeSprintSegment(t, x, 4.0, 14.0, 0.01);
+    expect(res).not.toBeNull();
+    expect(res!.distance).toBeCloseTo(10.0, 5);
+    expect(res!.vAvg).toBeCloseTo(9.0, 3);
+    expect(res!.validation.status).toBe('excellent');
+    expect(res!.plausibilityFlags).toEqual([]);
+  });
+});
+
+describe('asymmetryIndex & computeForceVelocityProfile', () => {
+  it('computes bilateral asymmetry percentage accurately', () => {
+    expect(asymmetryIndex(100, 100)).toBeCloseTo(0, 5);
+    expect(asymmetryIndex(110, 90)).toBeCloseTo(20, 5);
+    expect(asymmetryIndex(null, 90)).toBeNull();
+  });
+
+  it('recovers F0, V0, and Pmax from a synthetic exponential acceleration sprint', () => {
+    // v(t) = Vmax * (1 - exp(-t / tau)), a(t) = (Vmax / tau) * exp(-t / tau)
+    const mass = 80;
+    const height = 1.80;
+    const vMax = 10.0;
+    const tau = 1.2;
+    const steps = Array.from({ length: 8 }, (_, k) => {
+      const t0 = 0.2 + k * 0.25;
+      const t1 = t0 + 0.25;
+      const v0 = vMax * (1 - Math.exp(-t0 / tau));
+      const v1 = vMax * (1 - Math.exp(-t1 / tau));
+      return { vAvg: 0.5 * (v0 + v1), vStart: v0, vEnd: v1, dt: 0.25 };
+    });
+    const fv = computeForceVelocityProfile(steps, mass, height);
+    expect(fv).not.toBeNull();
+    expect(fv!.rSquared).toBeGreaterThan(0.95);
+    expect(fv!.v0).toBeGreaterThan(9.5);
+    expect(fv!.v0).toBeLessThan(12.0);
+    expect(fv!.f0).toBeGreaterThan(550);
+    expect(fv!.pMax).toBeCloseTo((fv!.f0 * fv!.v0) / 4, 2);
   });
 });

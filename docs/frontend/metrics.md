@@ -23,9 +23,15 @@ This separation means the math is independently testable. See [Testing](/testing
 | `angleDeg` | `(a, b, c, ar, fw, fh) → number` | Interior angle at vertex B |
 | `segAngleDeg` | `(p1, p2, ar, fw, fh) → number` | Signed angle from downward vertical |
 | `segInclineDeg` | `(p1, p2, ar, fw, fh) → number` | Unsigned inclination from horizontal |
-| `smooth` | `(arr, w) → number[]` | Box filter |
-| `derivative` | `(arr, fps) → number[]` | Central-difference derivative + smooth |
-| `buildSeries` | `(raw, fps) → JointTimeSeries` | Null-fill → smooth → differentiate |
+| `kalmanSmooth1D` | `(raw, fps, confidences?) → number[]` | Constant-velocity Kalman + RTS smoother |
+| `savitzkyGolay` | `(arr, w, order, deriv, dt) → number[]` | FPS-adaptive Savitzky-Golay smooth & derivatives |
+| `buildSeries` | `(raw, fps, confidences?) → JointTimeSeries` | Kalman+RTS → Savitzky-Golay angle/vel/accel |
+| `computeSegmentalCoM` | `(kps, scoreMin?) → P2 \| null` | 12-segment de Leva/Dempster Center of Mass |
+| `findSubframeCrossing` | `(ys, idx, threshold) → number` | Sub-frame Catmull-Rom cubic threshold crossing |
+| `fitPolynomialCalibration` | `(markers, ar) → PolyCalibrationData \| null` | 2nd-order lens distortion & camera-tilt fit |
+| `analyzeSprintSegment` | `(t, xNorm, xStart, xFinish, noiseStd?) → SprintSegmentAnalysis \| null` | Monotonic pre-filter → smoothing spline → integral check & constraint |
+| `computeForceVelocityProfile` | `(steps, massKg, heightM) → ForceVelocityProfile \| null` | Video-derived Samozino/Morin F-V profile |
+| `asymmetryIndex` | `(left, right) → number \| null` | Bilateral Asymmetry Index (ASI %) |
 
 See the [Math Reference](/math) for the equations behind each function.
 

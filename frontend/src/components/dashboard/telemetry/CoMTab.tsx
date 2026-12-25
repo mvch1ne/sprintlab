@@ -1,12 +1,18 @@
 // ── CoM tab ────────────────────────────────────────────────────────────────────
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { Sparkline } from './Sparkline';
 import { SectionHead } from './SectionHead';
-import type { CoMSeries } from '../useSprintMetrics';
+import type { CoMSeries, GroundContactEvent } from '../useSprintMetrics';
+import {
+  downsampleSeries,
+  analyzeSprintSegment,
+  computeForceVelocityProfile,
+} from '../sprintMath';
 
 export function CoMTab({
   comSeries,
   com,
+  contacts = [],
   frame,
   fps,
   comEvents,
@@ -23,6 +29,7 @@ export function CoMTab({
 }: {
   comSeries: CoMSeries;
   com: { frame: number; x: number | null; y: number | null }[];
+  contacts?: GroundContactEvent[];
   frame: number;
   fps: number;
   comEvents: { frame: number; comSite: { x: number; y: number } }[];
@@ -39,10 +46,38 @@ export function CoMTab({
 }) {
   const n = comSeries.x.length;
   const f = Math.min(frame, n - 1);
-  const step = Math.max(1, Math.floor(n / 100));
-  const spark = (arr: number[]) => arr.filter((_, i) => i % step === 0);
+  const { step } = downsampleSeries(comSeries.x, 100);
+  const spark = (arr: number[]) => downsampleSeries(arr, 100).data;
   const pct = n > 1 ? (f / (n - 1)) * 100 : 0;
   const color = '#a78bfa';
+
+  // Force-Velocity optional athlete parameters (static mode)
+  const [showFV, setShowFV] = useState(false);
+  const [massKg, setMassKg] = useState(75);
+  const [heightM, setHeightM] = useState(1.78);
+
+  const fvProfile = useMemo(() => {
+    if (sprintMode !== 'static' || !showFV || contacts.length < 5) return null;
+    const steps = [];
+    for (let i = 1; i < contacts.length; i++) {
+      const prev = contacts[i - 1];
+      const curr = contacts[i];
+      const f0 = Math.max(0, Math.min(n - 1, prev.contactFrame));
+      const f1 = Math.max(0, Math.min(n - 1, curr.contactFrame));
+      const dt =
+        ((curr.contactFrameExact ?? curr.contactFrame) -
+          (prev.contactFrameExact ?? prev.contactFrame)) /
+        fps;
+      if (dt <= 0 || curr.stepLength == null) continue;
+      steps.push({
+        vAvg: curr.stepLength / dt,
+        vStart: comSeries.speed[f0] ?? 0,
+        vEnd: comSeries.speed[f1] ?? 0,
+        dt,
+      });
+    }
+    return computeForceVelocityProfile(steps, massKg, heightM);
+  }, [sprintMode, showFV, contacts, comSeries.speed, fps, n, massKg, heightM]);
 
   // Map downsampled sparkline index back to original frame index
   const handleSparkSeek = useCallback(
@@ -403,9 +438,95 @@ export function CoMTab({
           gateSpeed,
           gateAccel,
           relDisp,
-          'Instantaneous |dCoM/dt|',
+          'Spline |dCoM/dt|',
           (fi) => (fi - startIdx) / fps + RT,
         )}
+
+        {/* Optional Force-Velocity Profile (Video Estimate — Samozino/Morin) */}
+        <SectionHead label="Force-Velocity (Video Estimate)" color="#38bdf8" />
+        <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800/60 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-mono text-zinc-500">
+              Samozino/Morin horizontal F-V
+            </span>
+            <button
+              onClick={() => setShowFV((v) => !v)}
+              className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-sm border transition-colors cursor-pointer ${
+                showFV
+                  ? 'border-sky-500/50 text-sky-400 bg-sky-500/10'
+                  : 'border-zinc-600 text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              {showFV ? 'Hide' : 'Enable'}
+            </button>
+          </div>
+          {showFV && (
+            <>
+              <div className="flex items-center gap-2 text-xs font-mono">
+                <label className="flex items-center gap-1 text-zinc-500">
+                  Mass
+                  <input
+                    type="number"
+                    min={30}
+                    max={160}
+                    step={1}
+                    value={massKg}
+                    onChange={(e) => setMassKg(Math.max(30, Number(e.target.value) || 75))}
+                    className="w-12 bg-zinc-900 border border-zinc-700 rounded-sm px-1 py-0.5 text-sky-300 tabular-nums text-center"
+                  />
+                  kg
+                </label>
+                <label className="flex items-center gap-1 text-zinc-500">
+                  Height
+                  <input
+                    type="number"
+                    min={1.2}
+                    max={2.3}
+                    step={0.01}
+                    value={heightM}
+                    onChange={(e) => setHeightM(Math.max(1.2, Number(e.target.value) || 1.78))}
+                    className="w-14 bg-zinc-900 border border-zinc-700 rounded-sm px-1 py-0.5 text-sky-300 tabular-nums text-center"
+                  />
+                  m
+                </label>
+              </div>
+              {fvProfile ? (
+                <div className="grid grid-cols-2 gap-1.5 text-xs font-mono pt-1">
+                  <div className="p-1.5 rounded-sm bg-zinc-900/60 border border-zinc-800">
+                    <div className="text-[10px] text-zinc-500 uppercase">F0</div>
+                    <div className="text-sky-400 tabular-nums">
+                      {fvProfile.f0.toFixed(0)} N{' '}
+                      <span className="text-zinc-500">({fvProfile.f0Rel.toFixed(1)} N/kg)</span>
+                    </div>
+                  </div>
+                  <div className="p-1.5 rounded-sm bg-zinc-900/60 border border-zinc-800">
+                    <div className="text-[10px] text-zinc-500 uppercase">V0</div>
+                    <div className="text-sky-400 tabular-nums">
+                      {fvProfile.v0.toFixed(2)} m/s
+                    </div>
+                  </div>
+                  <div className="p-1.5 rounded-sm bg-zinc-900/60 border border-zinc-800">
+                    <div className="text-[10px] text-zinc-500 uppercase">Pmax</div>
+                    <div className="text-sky-400 tabular-nums">
+                      {fvProfile.pMax.toFixed(0)} W{' '}
+                      <span className="text-zinc-500">({fvProfile.pMaxRel.toFixed(1)} W/kg)</span>
+                    </div>
+                  </div>
+                  <div className="p-1.5 rounded-sm bg-zinc-900/60 border border-zinc-800">
+                    <div className="text-[10px] text-zinc-500 uppercase">Fit</div>
+                    <div className="text-zinc-300 tabular-nums">
+                      R² {fvProfile.rSquared.toFixed(2)} · {fvProfile.nSteps} steps
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[10px] font-mono text-zinc-500 italic">
+                  Requires ≥ 4 accelerating steps (best over 20–30 m clip).
+                </p>
+              )}
+            </>
+          )}
+        </div>
       </div>
     );
   }
@@ -524,10 +645,28 @@ export function CoMTab({
       const lo = Math.floor(frac);
       const hi = Math.min(lo + 1, n - 1);
       const t = frac - lo;
-      return (comSeries.x[lo] ?? 0) * (1 - t) + (comSeries.x[hi] ?? 0) * t;
+      return (comSeries.xNormalized[lo] ?? 0) * (1 - t) + (comSeries.xNormalized[hi] ?? 0) * t;
     };
-    const flyDistance = Math.abs(interpX(exitFrac) - interpX(entryFrac));
+    const xStartM = interpX(entryFrac);
+    const xFinishM = interpX(exitFrac);
+    const flyDistance = Math.abs(xFinishM - xStartM);
     const flyVelocity = flyTime > 0 ? flyDistance / flyTime : 0;
+
+    // Run full sprint timing & velocity QA pipeline (monotonic -> spline -> integral check -> constraint)
+    const tAll = Array.from({ length: n }, (_, i) => i / fps);
+    const segAnalysis = analyzeSprintSegment(
+      tAll,
+      comSeries.xNormalized,
+      xStartM,
+      xFinishM,
+    );
+    const qaStatus = segAnalysis?.validation.status;
+    const qaColor =
+      qaStatus === 'excellent' || qaStatus === 'acceptable'
+        ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10'
+        : qaStatus === 'review'
+          ? 'text-amber-400 border-amber-500/40 bg-amber-500/10'
+          : 'text-red-400 border-red-500/40 bg-red-500/10';
 
     return (
       <div>
@@ -571,14 +710,42 @@ export function CoMTab({
           ))}
         </div>
 
-        {/* Instantaneous velocity sparkline within the fly zone */}
+        {/* Velocity Pipeline QA (displacement integral check + constraint + plausibility) */}
+        {segAnalysis && (
+          <div className="px-3 py-1.5 border-b border-zinc-100 dark:border-zinc-800/60 flex flex-col gap-1 text-[10px] font-mono">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className={`px-1.5 py-0.5 rounded-sm border uppercase ${qaColor}`}>
+                ∫v dt err {segAnalysis.validation.errorPct.toFixed(1)}% ({segAnalysis.validation.status})
+              </span>
+              <span className="text-zinc-500 tabular-nums">
+                Δv {segAnalysis.vCorrection >= 0 ? '+' : ''}{segAnalysis.vCorrection.toFixed(3)} m/s
+              </span>
+              {comSeries.monotonicCorrections > 0 && (
+                <span className="text-zinc-500 tabular-nums">
+                  · {comSeries.monotonicCorrections} fixed
+                </span>
+              )}
+            </div>
+            {segAnalysis.plausibilityFlags.length > 0 && (
+              <div className="text-amber-400">
+                ⚠ {segAnalysis.plausibilityFlags.join(' · ')}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Instantaneous velocity sparkline within the fly zone (displacement-constrained) */}
         {(() => {
           const zf0 = Math.max(0, Math.floor(entryFrac));
           const zf1 = Math.min(n - 1, Math.ceil(exitFrac));
-          const zoneSpeed = comSeries.speed.slice(zf0, zf1 + 1);
+          const rawZoneSpeed = comSeries.speed.slice(zf0, zf1 + 1);
+          const zoneSpeed =
+            segAnalysis && segAnalysis.validation.status !== 'reject'
+              ? rawZoneSpeed.map((v) => Math.max(0, v + segAnalysis.vCorrection))
+              : rawZoneSpeed;
           if (zoneSpeed.length < 2) return null;
           const inZone = f >= zf0 && f <= zf1;
-          const instSpeed = inZone ? (comSeries.speed[f] ?? 0) : null;
+          const instSpeed = inZone ? (zoneSpeed[f - zf0] ?? 0) : null;
           const headPct =
             inZone && zoneSpeed.length > 1
               ? ((f - zf0) / (zoneSpeed.length - 1)) * 100
@@ -588,7 +755,11 @@ export function CoMTab({
               <SectionHead label="Instantaneous velocity in zone (m/s)" color="#f97316" />
               <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800/60">
                 <div className="flex justify-between mb-1">
-                  <span className="text-xs font-mono text-zinc-500">|dCoM/dt|</span>
+                  <span className="text-xs font-mono text-zinc-500">
+                    {segAnalysis && segAnalysis.validation.status !== 'reject'
+                      ? 'Constrained spline v(t)'
+                      : 'Spline v(t)'}
+                  </span>
                   <span
                     className="text-xs font-mono tabular-nums"
                     style={{ color: '#f97316' }}

@@ -4,6 +4,8 @@
   "description": "Sprint biomechanics analysis — desktop app",
   "main": "electron/main.js",
   "scripts": {
+    "start": "concurrently --kill-others --names BACKEND,FRONTEND,ELECTRON -c magenta,cyan,green \"python -m uvicorn server:app --app-dir backend --host 127.0.0.1 --port 8000\" \"npm run dev --prefix frontend\" \"wait-on http-get://localhost:5173 && electron .\"",
+    "start:web": "concurrently --kill-others --names BACKEND,FRONTEND -c magenta,cyan \"python -m uvicorn server:app --app-dir backend --host 127.0.0.1 --port 8000\" \"npm run dev --prefix frontend -- --open\"",
     "electron:dev": "concurrently \"npm run dev --prefix frontend\" \"wait-on http://localhost:5173 && electron .\"",
     "electron:build": "npm run build --prefix frontend && electron-builder",
     "electron:pack": "electron-builder --dir",
