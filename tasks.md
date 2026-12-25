@@ -2,7 +2,6 @@
 
 ## Up Next (Priority)
 
-- [ ] **Publish Updated Docs** — Push `main` so GitHub Actions deploys the updated VitePress documentation (Calibration & Video Capture Guide, Biomechanics Guide, Math Reference) to `https://mvch1ne.github.io/sprintlab/`.
 - [ ] **Fresh Desktop Installer Release** — Build and package a new Windows NSIS release installer (via `sprintlab-release`) bundling the Three.js 3D studio, KaTeX metric tooltips, and Smart 2-Point / Athlete Height calibration.
 - [ ] **Run-to-Run Comparison & Progress Tracking** — Save sessions locally and compare two sprints side-by-side or overlaid with synced playback, velocity/F–V curves, GCT/Swing/RSI deltas, and telemetry diff across training weeks.
 - [ ] **Session Report Export (CSV / PDF)** — One-click export of the Steps table, CoM trajectory/velocity summary, Force–Velocity profile, bilateral asymmetry (ASI %), and diagnostic takeaways.
