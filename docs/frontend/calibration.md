@@ -25,11 +25,10 @@ Best for everyday track sessions with **1 cone** (start line + finish cone) or *
 
 ### 2. Athlete Height *(Zero-Cone Mode)*
 
-When you have **no cones, no tape measure, and no visible track markings** (e.g. grass, turf, indoor hallway, or tight framing):
+When you have **no cones, no tape measure, and no visible track markings** (e.g. grass, turf, indoor hallway, or trimmed action clips with no upright standing frame):
 
-- **Standing Frame (~1–2% accuracy, recommended):** Use the timeline below the viewport to scrub to any frame where you stand tall in your lane, enter your standing height (`m`), and click **top of head → bottom of shoe**.
-  - **+ 2nd Spot (Yaw):** If you stood tall at both the start and finish of the lane (5 seconds total, zero gear), click **+ 2nd spot (yaw)** and click head → shoe at the second spot. `fitDualStandingPerspective` solves the exact camera-yaw perspective gradient with zero cones.
-- **Auto from Pose (±3–5% accuracy, quick fallback):** If Pose analysis has already run and there is no standing frame in the clip, one click estimates `pixelsPerMeter` from your rigid limb proportions (`ANTHRO_RATIOS`: `thigh + shank + trunk = 0.771 × H`, fallback `thigh + shank = 0.491 × H`) plus auto-perspective correction. Clearly badged as `Height (Est.)` in the Measurements panel.
+- Run **Pose** analysis, open **Calibrate → Athlete Height**, enter the athlete's height in metres (saved automatically for future sessions), and click **Confirm (Est. ±4%)**.
+- Rather than requiring a standing frame, SprintLab measures the athlete's **rigid bone segment lengths** across every high-confidence frame (`ANTHRO_RATIOS`: `thigh + shank + trunk = 0.771 × H`, fallback `thigh + shank = 0.491 × H`) and automatically applies **Auto-perspective (camera yaw)** correction along the clip. Clearly badged as `Height (Est.)` in the Measurements panel.
 
 ### 3. Multi-Point (Lens)
 
@@ -48,14 +47,14 @@ These four habits keep calibration fast and accuracy within **~1–2%** on every
 3. **Keep track references in your running lane:**
    - **1-cone setup:** No start cone needed (use the painted start line); place 1 flat disc, tape, or cone in the **center of your lane** at the finish (or stand on the finish mark for 1 second before/after the rep while the tripod is rolling so you can click your feet on that frame).
    - **0-cone track setup:** Use painted track lines that cross your lane — hurdle ticks are laser-surveyed (`8.50 m` women's 100H, `9.14 m` men's 110H) and relay exchange zones are `20 m` / `30 m`.
-4. **Zero-cone backup anywhere:** Simply stand upright in your lane for 1 second before or after the rep (still on the same tripod shot) so you can always calibrate in **Athlete Height → Standing Frame** mode.
+4. **Zero-cone backup anywhere:** Even on trimmed clips with no cones and no standing pause, run Pose first and calibrate directly from the athlete's height in **Athlete Height** mode (±3–5%).
 
 ---
 
 ## Overlay Visibility & Diagnostics
 
 Once calibration is confirmed, the calibration reference line automatically hides so it does not clutter the viewport (and never appears over the `3D` view). Open the **Measurements** panel (`MeasurementPanel`) at any time to:
-- View the active mode (`2-Point`, `Height`, `Height (Est.)`, or `Lens`),
+- View the active mode (`2-Point`, `Height (Est.)`, or `Lens`),
 - Inspect live **Yaw correction** (`~X%`) and **Height cross-check** status badges,
 - Toggle the calibration line back on/off, or click **Redo** to recalibrate.
 
@@ -68,7 +67,6 @@ Pointer events map between canvas screen space and normalized video space using 
 ```typescript
 export type CalibrationMethod =
   | 'two-point'
-  | 'height-standing'
   | 'height-pose'
   | 'multi-point';
 
@@ -84,10 +82,6 @@ export interface CalibrationData {
   autoPerspective?: boolean;
   perspective?: PerspectiveCalibration | null;
   athleteHeightM?: number;
-  secondStandingLine?: {
-    start: { x: number; y: number };
-    end: { x: number; y: number };
-  };
 }
 ```
 

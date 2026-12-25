@@ -1760,12 +1760,12 @@ export interface PerspectiveCalibration {
   depthChangePct: number;
   /** Goodness-of-fit R² of the linear 1/Z(u) regression (0–1). */
   rSquared: number;
-  /** Number of pose samples used (or 2 for dual-standing height calibration). */
+  /** Number of pose samples used. */
   sampleCount: number;
   /** True when gradient is statistically meaningful and safe to apply. */
   significant: boolean;
   /** How the perspective ramp was derived. */
-  source: 'pose-limbs' | 'dual-standing';
+  source: 'pose-limbs';
 }
 
 export interface PoseGroundGuide {
@@ -2156,54 +2156,6 @@ export function analyzePoseBodyScale(
     medianBodyNorm,
     perspective,
     sampleCount: samples.length,
-  };
-}
-
-/**
- * Fit an exact linear perspective ramp from two standing head→shoe clicks of the
- * same athlete at two different horizontal positions along the lane (zero cones).
- */
-export function fitDualStandingPerspective(
-  p1Top: P2,
-  p1Bot: P2,
-  p2Top: P2,
-  p2Bot: P2,
-  aspectRatio: number,
-  trackTiltDeg = 0,
-): PerspectiveCalibration | null {
-  if (aspectRatio <= 0) return null;
-  const h1 = Math.hypot((p1Bot.x - p1Top.x) * aspectRatio, p1Bot.y - p1Top.y);
-  const h2 = Math.hypot((p2Bot.x - p2Top.x) * aspectRatio, p2Bot.y - p2Top.y);
-  if (h1 <= 0.02 || h2 <= 0.02) return null;
-
-  const rad = (trackTiltDeg * Math.PI) / 180;
-  const axis: P2 = { x: Math.cos(rad), y: Math.sin(rad) };
-  // Ensure axis.x >= 0
-  if (axis.x < 0) {
-    axis.x = -axis.x;
-    axis.y = -axis.y;
-  }
-  const origin: P2 = { x: 0, y: 0 };
-
-  const f1: P2 = { x: p1Bot.x * aspectRatio, y: p1Bot.y };
-  const f2: P2 = { x: p2Bot.x * aspectRatio, y: p2Bot.y };
-  const u1 = f1.x * axis.x + f1.y * axis.y;
-  const u2 = f2.x * axis.x + f2.y * axis.y;
-  if (Math.abs(u2 - u1) <= 0.05 * aspectRatio) return null;
-
-  const slope = (h2 / h1 - 1) / (u2 - u1);
-  const depthChangePct = Math.abs(h2 / h1 - 1) * 100;
-
-  return {
-    origin,
-    axis,
-    uRef: u1,
-    slope,
-    depthChangePct,
-    rSquared: 1,
-    sampleCount: 2,
-    significant: depthChangePct >= 1.5,
-    source: 'dual-standing',
   };
 }
 

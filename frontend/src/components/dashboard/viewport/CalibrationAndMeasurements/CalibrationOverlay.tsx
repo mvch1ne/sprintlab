@@ -7,7 +7,6 @@ import {
 } from '@/lib/viewportCoords';
 import {
   fitPolynomialCalibration,
-  fitDualStandingPerspective,
   crossCheckCalibrationWithHeight,
   estimatePpmFromAthleteHeight,
   projectPointOntoSegmentLine,
@@ -19,11 +18,7 @@ import {
 } from '../../sprintMath';
 import { drawRoundedPill } from '../PoseEngine/poseRenderers';
 
-export type CalibrationMethod =
-  | 'two-point'
-  | 'height-standing'
-  | 'height-pose'
-  | 'multi-point';
+export type CalibrationMethod = 'two-point' | 'height-pose' | 'multi-point';
 
 export interface CalibrationData {
   pixelsPerMeter: number;
@@ -43,11 +38,6 @@ export interface CalibrationData {
   perspective?: PerspectiveCalibration | null;
   /** Optional athlete standing height (m) for cross-checking or zero-cone calibration. */
   athleteHeightM?: number;
-  /** Optional second standing line for dual-standing perspective calibration. */
-  secondStandingLine?: {
-    start: { x: number; y: number };
-    end: { x: number; y: number };
-  };
 }
 
 interface Props {
@@ -76,14 +66,6 @@ interface Props {
 
 type CalMode = 'two-point' | 'athlete-height' | 'multi-point';
 type Step = 'pick_start' | 'pick_end' | 'enter_distance';
-type HeightSubMode = 'standing' | 'pose-auto';
-type HeightStep =
-  | 'pick_top1'
-  | 'pick_bot1'
-  | 'ready1'
-  | 'pick_top2'
-  | 'pick_bot2'
-  | 'ready2';
 
 const HEIGHT_STORAGE_KEY = 'sprintlab_athlete_height_m';
 
@@ -132,12 +114,7 @@ export const CalibrationOverlay = ({
 
   const [mode, setMode] = useState<CalMode>(() => {
     if (existingCalibration?.polyCalibration) return 'multi-point';
-    if (
-      existingCalibration?.method === 'height-standing' ||
-      existingCalibration?.method === 'height-pose'
-    ) {
-      return 'athlete-height';
-    }
+    if (existingCalibration?.method === 'height-pose') return 'athlete-height';
     return 'two-point';
   });
 
@@ -156,29 +133,13 @@ export const CalibrationOverlay = ({
       : readStoredHeight(),
   );
 
-  // Athlete Height mode state
-  const [heightSubMode, setHeightSubMode] = useState<HeightSubMode>(() =>
-    existingCalibration?.method === 'height-pose' ? 'pose-auto' : 'standing',
-  );
-  const [heightStep, setHeightStep] = useState<HeightStep>('pick_top1');
+  // Athlete Height (pose-based zero-cone) state
   const [heightMetersInput, setHeightMetersInput] = useState<string>(() => {
     const stored = existingCalibration?.athleteHeightM
       ? String(existingCalibration.athleteHeightM)
       : readStoredHeight();
     return stored || '1.78';
   });
-  const [stand1Top, setStand1Top] = useState<{ x: number; y: number } | null>(
-    null,
-  );
-  const [stand1Bot, setStand1Bot] = useState<{ x: number; y: number } | null>(
-    null,
-  );
-  const [stand2Top, setStand2Top] = useState<{ x: number; y: number } | null>(
-    null,
-  );
-  const [stand2Bot, setStand2Bot] = useState<{ x: number; y: number } | null>(
-    null,
-  );
 
   // Multi-Point state
   const [polyMarkers, setPolyMarkers] = useState<PolyCalibrationMarker[]>([]);
@@ -335,9 +296,7 @@ export const CalibrationOverlay = ({
           }
           ms.forEach((m) => drawPoint(m, '#f59e0b', `${m.meters}m`));
         } else {
-          const isHeight =
-            existingCalibration.method === 'height-standing' ||
-            existingCalibration.method === 'height-pose';
+          const isHeight = existingCalibration.method === 'height-pose';
           const col = isHeight ? '#34d399' : '#38bdf8';
           drawLine(existingCalibration.lineStart, existingCalibration.lineEnd, col);
           drawPoint(existingCalibration.lineStart, col);
@@ -346,19 +305,6 @@ export const CalibrationOverlay = ({
             col,
             `${existingCalibration.realMeters}m`,
           );
-          if (existingCalibration.secondStandingLine) {
-            drawLine(
-              existingCalibration.secondStandingLine.start,
-              existingCalibration.secondStandingLine.end,
-              '#fb923c',
-            );
-            drawPoint(existingCalibration.secondStandingLine.start, '#fb923c');
-            drawPoint(
-              existingCalibration.secondStandingLine.end,
-              '#fb923c',
-              'Spot 2',
-            );
-          }
         }
         ctx.globalAlpha = 1;
       }
@@ -408,27 +354,7 @@ export const CalibrationOverlay = ({
         drawLine(polyMarkers[polyMarkers.length - 1], mousePos, '#f59e0b');
       }
       polyMarkers.forEach((m) => drawPoint(m, '#f59e0b', `${m.meters}m`));
-    } else if (mode === 'athlete-height') {
-      if (heightSubMode === 'standing') {
-        if (stand1Top && !stand1Bot && mousePos) {
-          drawLine(stand1Top, mousePos, '#34d399');
-        }
-        if (stand1Top && stand1Bot) {
-          drawLine(stand1Top, stand1Bot, '#34d399', []);
-        }
-        if (stand1Top) drawPoint(stand1Top, '#34d399', 'Head 1');
-        if (stand1Bot) drawPoint(stand1Bot, '#34d399', 'Shoe 1');
-
-        if (stand2Top && !stand2Bot && mousePos) {
-          drawLine(stand2Top, mousePos, '#fb923c');
-        }
-        if (stand2Top && stand2Bot) {
-          drawLine(stand2Top, stand2Bot, '#fb923c', []);
-        }
-        if (stand2Top) drawPoint(stand2Top, '#fb923c', 'Head 2');
-        if (stand2Bot) drawPoint(stand2Bot, '#fb923c', 'Shoe 2');
-      }
-    } else {
+    } else if (mode === 'two-point') {
       // Smart 2-Point mode
       if (existingCalibration && !pointA) {
         ctx.globalAlpha = 0.25;
@@ -492,11 +418,7 @@ export const CalibrationOverlay = ({
     const showCrosshair =
       mousePos &&
       (mode === 'multi-point' ||
-        (mode === 'two-point' && step !== 'enter_distance') ||
-        (mode === 'athlete-height' &&
-          heightSubMode === 'standing' &&
-          heightStep !== 'ready1' &&
-          heightStep !== 'ready2'));
+        (mode === 'two-point' && step !== 'enter_distance'));
 
     if (showCrosshair && mousePos) {
       const { x, y } = normToCanvas(mousePos, w, h);
@@ -527,12 +449,6 @@ export const CalibrationOverlay = ({
     active,
     showCalibration,
     mode,
-    heightSubMode,
-    heightStep,
-    stand1Top,
-    stand1Bot,
-    stand2Top,
-    stand2Bot,
     pointA,
     pointB,
     polyMarkers,
@@ -548,7 +464,7 @@ export const CalibrationOverlay = ({
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
-      if (!active) return;
+      if (!active || mode === 'athlete-height') return;
       const rawPt = screenToNorm(e);
 
       if (mode === 'multi-point') {
@@ -564,24 +480,6 @@ export const CalibrationOverlay = ({
         return;
       }
 
-      if (mode === 'athlete-height') {
-        if (heightSubMode !== 'standing') return;
-        if (heightStep === 'pick_top1') {
-          setStand1Top(rawPt);
-          setHeightStep('pick_bot1');
-        } else if (heightStep === 'pick_bot1') {
-          setStand1Bot(rawPt);
-          setHeightStep('ready1');
-        } else if (heightStep === 'pick_top2') {
-          setStand2Top(rawPt);
-          setHeightStep('pick_bot2');
-        } else if (heightStep === 'pick_bot2') {
-          setStand2Bot(rawPt);
-          setHeightStep('ready2');
-        }
-        return;
-      }
-
       // Smart 2-Point
       const { pt } = snapToGroundGuide(rawPt);
       if (step === 'pick_start') {
@@ -593,30 +491,13 @@ export const CalibrationOverlay = ({
         setTimeout(() => inputRef.current?.focus(), 50);
       }
     },
-    [
-      active,
-      mode,
-      heightSubMode,
-      heightStep,
-      step,
-      spacingInput,
-      screenToNorm,
-      snapToGroundGuide,
-    ],
+    [active, mode, step, spacingInput, screenToNorm, snapToGroundGuide],
   );
 
   const handleMouseMove = useCallback(
     (e: React.MouseEvent) => {
-      if (!active) return;
+      if (!active || mode === 'athlete-height') return;
       if (mode === 'two-point' && step === 'enter_distance') return;
-      if (
-        mode === 'athlete-height' &&
-        (heightSubMode !== 'standing' ||
-          heightStep === 'ready1' ||
-          heightStep === 'ready2')
-      ) {
-        return;
-      }
       const rawPt = screenToNorm(e);
       if (mode === 'two-point') {
         const { pt, snapped } = snapToGroundGuide(rawPt);
@@ -627,7 +508,7 @@ export const CalibrationOverlay = ({
         setSnappedToRail(false);
       }
     },
-    [active, mode, step, heightSubMode, heightStep, screenToNorm, snapToGroundGuide],
+    [active, mode, step, screenToNorm, snapToGroundGuide],
   );
 
   // Derived 2-point angle & live height cross-check preview
@@ -649,18 +530,6 @@ export const CalibrationOverlay = ({
     return crossCheckCalibrationWithHeight(ppm, poseBodyScale, hM);
   }, [twoPointGeom, poseBodyScale, distanceInput, heightCheckInput]);
 
-  const dualStandingPreview = useMemo(() => {
-    if (!stand1Top || !stand1Bot || !stand2Top || !stand2Bot) return null;
-    return fitDualStandingPerspective(
-      stand1Top,
-      stand1Bot,
-      stand2Top,
-      stand2Bot,
-      aspect,
-      poseGroundGuide?.tiltDeg ?? 0,
-    );
-  }, [stand1Top, stand1Bot, stand2Top, stand2Bot, aspect, poseGroundGuide]);
-
   const handleConfirmTwoPoint = useCallback(() => {
     if (!pointA || !pointB || !twoPointGeom) return;
     const meters = parseFloat(distanceInput);
@@ -675,11 +544,7 @@ export const CalibrationOverlay = ({
         ? poseBodyScale.perspective
         : null;
 
-    if (
-      syncMarkers &&
-      onSyncSprintMarkers &&
-      twoPointGeom.angleDeg < 30
-    ) {
+    if (syncMarkers && onSyncSprintMarkers && twoPointGeom.angleDeg < 30) {
       const forwardSign =
         (sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1);
       const leftPt = pointA.x <= pointB.x ? pointA : pointB;
@@ -716,55 +581,6 @@ export const CalibrationOverlay = ({
     onCalibrationComplete,
   ]);
 
-  const handleConfirmStandingHeight = useCallback(() => {
-    if (!stand1Top || !stand1Bot) return;
-    const hM = parseFloat(heightMetersInput);
-    if (isNaN(hM) || hM <= 0.5 || hM > 2.6) return;
-    writeStoredHeight(String(hM));
-
-    const dx = (stand1Bot.x - stand1Top.x) * aspect;
-    const dy = stand1Bot.y - stand1Top.y;
-    const normDist = Math.hypot(dx, dy);
-    if (normDist <= 0.01) return;
-    const pixelsPerMeter = normDist / hM;
-    const lineAngleDeg =
-      (Math.atan2(Math.abs(dy), Math.abs(dx)) * 180) / Math.PI;
-
-    const perspective: PerspectiveCalibration | null =
-      dualStandingPreview ??
-      (autoPerspective && poseBodyScale?.perspective?.significant
-        ? poseBodyScale.perspective
-        : null);
-
-    onCalibrationComplete({
-      pixelsPerMeter,
-      lineStart: stand1Top,
-      lineEnd: stand1Bot,
-      realMeters: hM,
-      aspectRatio: aspect,
-      lineAngleDeg,
-      method: 'height-standing',
-      autoPerspective,
-      perspective,
-      athleteHeightM: hM,
-      secondStandingLine:
-        stand2Top && stand2Bot
-          ? { start: stand2Top, end: stand2Bot }
-          : undefined,
-    });
-  }, [
-    stand1Top,
-    stand1Bot,
-    stand2Top,
-    stand2Bot,
-    heightMetersInput,
-    aspect,
-    dualStandingPreview,
-    autoPerspective,
-    poseBodyScale,
-    onCalibrationComplete,
-  ]);
-
   const handleConfirmPoseHeight = useCallback(() => {
     if (!poseBodyScale) return;
     const hM = parseFloat(heightMetersInput);
@@ -777,7 +593,13 @@ export const CalibrationOverlay = ({
     const halfH = Math.min(0.35, (ppm * hM) / 2);
     const refX = 0.5;
     const footY = poseGroundGuide
-      ? Math.max(0.2, Math.min(0.95, 0.5 * (poseGroundGuide.startNorm.y + poseGroundGuide.endNorm.y)))
+      ? Math.max(
+          0.2,
+          Math.min(
+            0.95,
+            0.5 * (poseGroundGuide.startNorm.y + poseGroundGuide.endNorm.y),
+          ),
+        )
       : 0.8;
     const topY = Math.max(0.05, footY - halfH * 2);
 
@@ -839,11 +661,6 @@ export const CalibrationOverlay = ({
     setPolyMarkers([]);
     setStep('pick_start');
     setDistanceInput('');
-    setStand1Top(null);
-    setStand1Bot(null);
-    setStand2Top(null);
-    setStand2Bot(null);
-    setHeightStep('pick_top1');
     setSnappedToRail(false);
   };
 
@@ -852,17 +669,9 @@ export const CalibrationOverlay = ({
       return `Click track markers (${polyMarkers.length} placed · min 3)`;
     }
     if (mode === 'athlete-height') {
-      if (heightSubMode === 'pose-auto') {
-        return poseBodyScale
-          ? 'Confirm estimated scale from pose'
-          : 'Pose data required for auto-estimate';
-      }
-      if (heightStep === 'pick_top1') return 'Click top of head (standing frame)';
-      if (heightStep === 'pick_bot1') return 'Click bottom of shoe';
-      if (heightStep === 'ready1') return 'Ready — confirm or add 2nd standing spot';
-      if (heightStep === 'pick_top2') return 'Scrub to 2nd spot · click top of head';
-      if (heightStep === 'pick_bot2') return 'Click bottom of shoe (spot 2)';
-      return '2 standing spots ready (yaw corrected)';
+      return poseBodyScale
+        ? 'Enter height & confirm (zero cones)'
+        : 'Run Pose analysis first to calibrate from height';
     }
     if (step === 'pick_start') return 'Click point A (e.g. start line)';
     if (step === 'pick_end') return 'Click point B (e.g. finish cone / mark)';
@@ -884,11 +693,7 @@ export const CalibrationOverlay = ({
 
   const isClickableCanvas =
     mode === 'multi-point' ||
-    (mode === 'two-point' && step !== 'enter_distance') ||
-    (mode === 'athlete-height' &&
-      heightSubMode === 'standing' &&
-      heightStep !== 'ready1' &&
-      heightStep !== 'ready2');
+    (mode === 'two-point' && step !== 'enter_distance');
 
   return (
     <div
@@ -943,8 +748,8 @@ export const CalibrationOverlay = ({
                   Use the painted start line + 1 flat cone/disc in your lane, or hurdle ticks (8.50 m / 9.14 m).
                 </li>
                 <li>
-                  <span className="text-sky-300 font-medium">Zero-cone trick:</span>{' '}
-                  Stand tall in your lane for 1 s before or after the rep to calibrate from your height alone.
+                  <span className="text-sky-300 font-medium">Zero-cone option:</span>{' '}
+                  No cones or standing pause needed — run Pose and calibrate directly from the athlete&apos;s height (±4%).
                 </li>
               </ul>
             </div>
@@ -1038,7 +843,7 @@ export const CalibrationOverlay = ({
           {/* ── Smart 2-Point: Distance, Presets, Yaw & Height Check ── */}
           {mode === 'two-point' && step === 'enter_distance' && (
             <div className="flex flex-col gap-2 px-3 py-2.5 bg-zinc-950/92 border border-zinc-600 rounded-sm backdrop-blur-md w-full max-w-md">
-              {/* Row 1: Distance input + Confirm / Redo */}
+              {/* Row 1: Distance input + Direction label */}
               <div className="flex items-center gap-2">
                 <input
                   ref={inputRef}
@@ -1185,153 +990,80 @@ export const CalibrationOverlay = ({
             </div>
           )}
 
-          {/* ── Athlete Height (Zero-Cone) Panel ── */}
+          {/* ── Athlete Height (Zero-Cone, Pose-Based) Panel ── */}
           {mode === 'athlete-height' && (
             <div className="flex flex-col gap-2 px-3 py-2.5 bg-zinc-950/92 border border-zinc-600 rounded-sm backdrop-blur-md w-full max-w-md">
-              {/* Sub-mode + Height input */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="flex items-center border border-zinc-700 rounded-sm overflow-hidden">
-                  {(
-                    [
-                      ['standing', 'Standing Frame (~1–2%)'],
-                      ['pose-auto', 'Auto from Pose (±4%)'],
-                    ] as const
-                  ).map(([sm, lbl]) => (
-                    <button
-                      key={sm}
-                      type="button"
-                      onClick={() => {
-                        setHeightSubMode(sm);
-                        setStand1Top(null);
-                        setStand1Bot(null);
-                        setStand2Top(null);
-                        setStand2Bot(null);
-                        setHeightStep('pick_top1');
-                      }}
-                      className={`px-2 py-0.5 text-[9px] font-mono transition-colors cursor-pointer border-r border-zinc-700 last:border-r-0 ${
-                        heightSubMode === sm
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1 ml-auto text-[9.5px] font-mono">
-                  <span className="text-zinc-400">Height</span>
-                  <input
-                    type="number"
-                    min="1.0"
-                    max="2.4"
-                    step="0.01"
-                    value={heightMetersInput}
-                    onChange={(e) => setHeightMetersInput(e.target.value)}
-                    className="w-14 bg-zinc-900 border border-zinc-600 rounded-sm px-1 py-0.5 text-emerald-300 tabular-nums text-center outline-none focus:border-emerald-400"
-                  />
-                  <span className="text-zinc-400">m</span>
-                </div>
+              <div className="flex items-center gap-2 text-[9.5px] font-mono">
+                <span className="text-zinc-300">Athlete height</span>
+                <input
+                  type="number"
+                  min="1.0"
+                  max="2.4"
+                  step="0.01"
+                  value={heightMetersInput}
+                  onChange={(e) => setHeightMetersInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && poseBodyScale)
+                      handleConfirmPoseHeight();
+                  }}
+                  className="w-16 bg-zinc-900 border border-zinc-600 rounded-sm px-1.5 py-0.5 text-emerald-300 tabular-nums text-center outline-none focus:border-emerald-400"
+                />
+                <span className="text-zinc-400">m</span>
+                <span className="ml-auto text-[8.5px] text-zinc-500">
+                  Zero cones · no standing frame
+                </span>
               </div>
 
-              {heightSubMode === 'standing' ? (
-                <>
-                  <p className="text-[9.5px] text-zinc-400 leading-snug">
-                    Use the timeline below to scrub to a frame where you stand
-                    tall in your lane, then click{' '}
-                    <span className="text-emerald-300">top of head</span> →{' '}
-                    <span className="text-emerald-300">bottom of shoe</span>.
+              {poseBodyScale ? (
+                <div className="flex flex-col gap-1.5">
+                  <p className="text-[9.5px] text-zinc-300 leading-snug">
+                    Calibrates from rigid limb lengths (thigh + shank + trunk)
+                    across{' '}
+                    <span className="text-emerald-300 font-mono">
+                      {poseBodyScale.sampleCount}
+                    </span>{' '}
+                    pose frames — works directly on trimmed sprint clips (±3–5%
+                    anthropometric accuracy).
                   </p>
-
-                  {dualStandingPreview && (
-                    <div className="text-[9px] font-mono text-amber-300">
-                      Dual-standing yaw fit: ~
-                      {dualStandingPreview.depthChangePct.toFixed(1)}% depth
-                      gradient
-                    </div>
-                  )}
-
+                  <label className="flex items-center gap-2 text-[9px] font-mono text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoPerspective}
+                      onChange={(e) => setAutoPerspective(e.target.checked)}
+                      className="w-3 h-3 accent-emerald-500 cursor-pointer"
+                    />
+                    <span>Auto-perspective (camera yaw)</span>
+                    {poseBodyScale.perspective?.significant ? (
+                      <span className="ml-auto text-emerald-400">
+                        ~{poseBodyScale.perspective.depthChangePct.toFixed(0)}%
+                        grad
+                      </span>
+                    ) : (
+                      <span className="ml-auto text-zinc-500">
+                        Parallel (&lt;2.5% yaw)
+                      </span>
+                    )}
+                  </label>
                   <div className="flex items-center gap-2 pt-1 border-t border-zinc-800">
                     <button
                       type="button"
-                      onClick={handleConfirmStandingHeight}
+                      onClick={handleConfirmPoseHeight}
                       disabled={
-                        !stand1Top ||
-                        !stand1Bot ||
                         isNaN(parseFloat(heightMetersInput)) ||
                         parseFloat(heightMetersInput) <= 0.5
                       }
-                      className="px-2.5 py-1 text-[9px] uppercase tracking-widest border border-emerald-500 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-30 disabled:cursor-not-allowed rounded-sm transition-colors cursor-pointer"
+                      className="px-2.5 py-1 text-[9px] uppercase tracking-widest border border-emerald-500 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-30 rounded-sm transition-colors cursor-pointer"
                     >
-                      Confirm
-                    </button>
-                    {heightStep === 'ready1' && (
-                      <button
-                        type="button"
-                        onClick={() => setHeightStep('pick_top2')}
-                        className="px-2 py-1 text-[9px] uppercase tracking-widest border border-amber-500/60 text-amber-300 hover:bg-amber-500/15 rounded-sm transition-colors cursor-pointer"
-                        title="Stand tall at a second spot along the lane to correct camera yaw with zero cones"
-                      >
-                        + 2nd spot (yaw)
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleReset}
-                      className="px-2 py-1 text-[9px] uppercase tracking-widest border border-zinc-600 text-zinc-400 hover:bg-zinc-700/30 rounded-sm transition-colors cursor-pointer"
-                    >
-                      Clear
+                      Confirm (Est. ±4%)
                     </button>
                   </div>
-                </>
+                </div>
               ) : (
-                <>
-                  {poseBodyScale ? (
-                    <div className="flex flex-col gap-1.5">
-                      <p className="text-[9.5px] text-zinc-300 leading-snug">
-                        Estimates scale from your rigid limb lengths across{' '}
-                        <span className="text-emerald-300 font-mono">
-                          {poseBodyScale.sampleCount}
-                        </span>{' '}
-                        pose frames (zero cones, ±3–5% anthropometric accuracy).
-                      </p>
-                      <label className="flex items-center gap-2 text-[9px] font-mono text-zinc-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={autoPerspective}
-                          onChange={(e) => setAutoPerspective(e.target.checked)}
-                          className="w-3 h-3 accent-emerald-500 cursor-pointer"
-                        />
-                        <span>Auto-perspective (camera yaw)</span>
-                        {poseBodyScale.perspective?.significant && (
-                          <span className="ml-auto text-emerald-400">
-                            ~{poseBodyScale.perspective.depthChangePct.toFixed(0)}
-                            % grad
-                          </span>
-                        )}
-                      </label>
-                      <div className="flex items-center gap-2 pt-1 border-t border-zinc-800">
-                        <button
-                          type="button"
-                          onClick={handleConfirmPoseHeight}
-                          disabled={
-                            isNaN(parseFloat(heightMetersInput)) ||
-                            parseFloat(heightMetersInput) <= 0.5
-                          }
-                          className="px-2.5 py-1 text-[9px] uppercase tracking-widest border border-emerald-500 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-30 rounded-sm transition-colors cursor-pointer"
-                        >
-                          Confirm (Est. ±4%)
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-[9.5px] text-amber-300/90 leading-snug">
-                      Run Pose analysis first to use Auto from Pose, or switch
-                      to <span className="text-emerald-300">Standing Frame</span>{' '}
-                      above.
-                    </p>
-                  )}
-                </>
+                <p className="text-[9.5px] text-amber-300/90 leading-snug">
+                  Run <span className="text-sky-300">Pose analysis</span> first
+                  — Athlete Height calibrates automatically from your rigid limb
+                  lengths across the clip (no standing frame or cones needed).
+                </p>
               )}
             </div>
           )}

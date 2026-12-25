@@ -31,7 +31,6 @@ This separation means the math is independently testable. See [Testing](/testing
 | `fitPolynomialCalibration` | `(markers, ar) → PolyCalibrationData \| null` | 2nd-order lens distortion & camera-tilt fit |
 | `computePoseGroundGuide` | `(frames, fw, fh) → PoseGroundGuide \| null` | Fitted normalized (0–1) foot-strike ground guide rail |
 | `analyzePoseBodyScale` | `(frames, fw, fh, ar, axis?) → PoseBodyScaleSummary \| null` | Rigid limb scale & Huber-IRLS camera-yaw perspective ramp |
-| `fitDualStandingPerspective` | `(p1Top, p1Bot, p2Top, p2Bot, ar, tilt?) → PerspectiveCalibration \| null` | Zero-cone camera-yaw perspective fit from 2 standing frames |
 | `evalTwoPointMeters` | `(ptNorm, ar, a, b, meters, persp?) → number` | Sloped-axis & exact 1D projective yaw homography position mapper |
 | `evalHeightModeMeters` | `(ptNorm, ar, refFoot, ppm, tilt?, persp?) → number` | Track-axis position mapper for vertical Athlete Height calibration |
 | `crossCheckCalibrationWithHeight` | `(ppm, bodyScale, heightM) → HeightCrossCheck \| null` | Sanity-check calibration scale against known athlete height |

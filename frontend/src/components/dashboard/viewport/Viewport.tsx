@@ -1241,7 +1241,7 @@ export const Viewport = () => {
                 </div>
                 <div>
                   <span className="text-zinc-200 font-medium">Zero-cone option:</span>{' '}
-                  Stand tall in your lane for 1 s before or after the rep to calibrate from your height.
+                  No cones or standing frame needed — run Pose and calibrate directly from the athlete&apos;s height.
                 </div>
               </div>
             </div>

@@ -249,7 +249,6 @@ export function buildScaleOps(
       ? (runtimeContext?.perspective ?? null)
       : null);
   const isHeightMode =
-    calibration.method === 'height-standing' ||
     calibration.method === 'height-pose' ||
     (!poly && calibration.lineAngleDeg > 60);
   const trackTiltDeg = runtimeContext?.groundTiltDeg ?? 0;

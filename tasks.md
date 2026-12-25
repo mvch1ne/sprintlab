@@ -33,7 +33,7 @@
 
 ## Recently Completed
 
-- [x] **Smart 2-Point & Athlete Height Calibration + Recording Tips** — Pose foot-path snapping rail, sloped-axis projection, automatic pose-based 1D projective camera-yaw homography, 1-click track presets, Start/Finish marker sync, athlete-height cross-check, zero-cone Athlete Height mode (Standing Frame, 2-spot yaw, Auto from Pose), and in-app Recording Tips.
+- [x] **Smart 2-Point & Athlete Height Calibration + Recording Tips** — Pose foot-path snapping rail, sloped-axis projection, automatic pose-based 1D projective camera-yaw homography, 1-click track presets, Start/Finish marker sync, athlete-height cross-check, zero-cone Athlete Height mode (pose-based, no standing frame needed), and in-app Recording Tips.
 - [x] **Three.js 3D Studio & Broadcast Overlays** — Lazy-loaded Three.js sculpted athlete studio (with automatic Canvas 3D fallback, fluid zoom & camera presets) and 5 curated modes (`Video`, `3D`, `Mannequin`, `Analytics`, `Holo`) with CoM ground plumb line and auto-hiding calibration reference.
 - [x] **Dual Step/Stride Decomposition & KaTeX Tooltips** — Separated Step Cycle (`GCT + Flight = Step T`) from Single-Leg Stride Cycle (`GCT + Swing = Stride T`, formal stride Duty Factor), added offline KaTeX metric tooltips linked to the Sprint Biomechanics & Optimization Guide, and added Force–Velocity slope ($S_{fv}$).
 - [x] **GPU Pose Pipeline, Frame-Exact Playback & Sanity QA** — Hardware-accelerated 2-pass RTMPose engine, OpenCV `SLFB` GPU `ImageBitmap` frame buffer with smooth hold-to-scrub, sloped-ground contact detection with leg-crossover repair, and automated biomechanics sanity checks.

@@ -27,7 +27,6 @@ import {
   ANTHRO_RATIOS,
   computePoseGroundGuide,
   analyzePoseBodyScale,
-  fitDualStandingPerspective,
   evalTwoPointMeters,
   evalHeightModeMeters,
   crossCheckCalibrationWithHeight,
@@ -630,28 +629,30 @@ describe('computePoseGroundGuide & analyzePoseBodyScale', () => {
   });
 });
 
-describe('fitDualStandingPerspective & evalHeightModeMeters', () => {
-  it('computes dual-standing perspective ramp and maps metres accurately', () => {
+describe('evalHeightModeMeters', () => {
+  it('projects along sloped ground axis and applies pose-limbs perspective scaling', () => {
     const ar = 16 / 9;
-    // Spot 1 at x=0.2: height = 0.40 norm units; Spot 2 at x=0.8: height = 0.32 (-20%)
-    const persp = fitDualStandingPerspective(
-      { x: 0.2, y: 0.4 },
-      { x: 0.2, y: 0.8 },
-      { x: 0.8, y: 0.48 },
-      { x: 0.8, y: 0.8 },
-      ar,
-      0,
-    );
-    expect(persp).not.toBeNull();
-    expect(persp!.significant).toBe(true);
-    expect(persp!.source).toBe('dual-standing');
-    expect(persp!.depthChangePct).toBeCloseTo(20, 1);
+    const ppm = 0.4 / 1.8;
+    const refFoot = { x: 0.2, y: 0.8 };
+    const target = { x: 0.8, y: 0.8 };
+    const uRef = refFoot.x * ar;
+    const uTarget = target.x * ar;
+    // Pose limbs appear 20% smaller at target (farther from camera)
+    const persp = {
+      origin: { x: 0, y: 0 },
+      axis: { x: 1, y: 0 },
+      uRef,
+      slope: (0.8 - 1) / (uTarget - uRef),
+      depthChangePct: 20,
+      rSquared: 0.98,
+      sampleCount: 30,
+      significant: true,
+      source: 'pose-limbs' as const,
+    };
 
-    // At Spot 1 (x=0.2), local scale is 0.40 / 1.80 m
-    const ppm1 = 0.4 / 1.8;
-    const dLinear = evalHeightModeMeters({ x: 0.8, y: 0.8 }, ar, { x: 0.2, y: 0.8 }, ppm1, 0, null);
-    const dPersp = evalHeightModeMeters({ x: 0.8, y: 0.8 }, ar, { x: 0.2, y: 0.8 }, ppm1, 0, persp);
-    // Because Spot 2 is 20% smaller (farther away), real distance is 1 / 0.8 = 1.25x larger
+    const dLinear = evalHeightModeMeters(target, ar, refFoot, ppm, 0, null);
+    const dPersp = evalHeightModeMeters(target, ar, refFoot, ppm, 0, persp);
+    // Because target is 20% smaller (farther away), real distance is 1 / 0.8 = 1.25x larger
     expect(dPersp / dLinear).toBeCloseTo(1.25, 2);
   });
 });

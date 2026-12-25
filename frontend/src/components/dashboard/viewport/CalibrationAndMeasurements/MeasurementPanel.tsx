@@ -258,11 +258,9 @@ export const MeasurementPanel = ({
                 <span className="text-zinc-600 dark:text-zinc-300 tabular-nums flex-1">
                   {calibration.polyCalibration
                     ? `Lens · ${calibration.realMeters}m (${calibration.polyCalibration.markers.length} pts)`
-                    : calibration.method === 'height-standing'
-                      ? `Height · ${calibration.realMeters}m${calibration.secondStandingLine ? ' (2-spot)' : ''}`
-                      : calibration.method === 'height-pose'
-                        ? `Height (Est.) · ${calibration.realMeters}m`
-                        : `2-Point · ${calibration.realMeters}m`}
+                    : calibration.method === 'height-pose'
+                      ? `Height (Est.) · ${calibration.realMeters}m`
+                      : `2-Point · ${calibration.realMeters}m`}
                 </span>
                 {onRecalibrate && (
                   <button

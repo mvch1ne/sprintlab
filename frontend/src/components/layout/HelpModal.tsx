@@ -184,8 +184,8 @@ export const HelpModal = ({
                 Start line + 1 cone in your lane, or hurdle marks (8.50 / 9.14 m).
               </div>
               <div>
-                <span className="text-zinc-700 dark:text-zinc-200 font-medium">Zero-cone trick:</span>{' '}
-                Stand tall in your lane for 1 s to calibrate from height.
+                <span className="text-zinc-700 dark:text-zinc-200 font-medium">Zero-cone option:</span>{' '}
+                No cones or standing frame needed — run Pose and calibrate from height.
               </div>
             </div>
           </div>

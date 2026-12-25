@@ -238,7 +238,7 @@ SprintLab computes ASI across `GCT`, `Flight`, `Step T`, `Swing`, `Step L`, `C.L
 
 Before acting on any metric, check the **Sanity Check Banner** at the top of the Steps tab:
 1. **Frame Rate:** Use **$\ge 120\,\text{fps}$** (ideally $240\,\text{fps}$) for precision GCT/flight timing. At $30\,\text{fps}$, each frame is $33\,\text{ms}$ ($\pm 17\,\text{ms}$ quantization).
-2. **Camera Placement & Calibration:** Film at `1×` (avoid `0.5×` ultra-wide) on a static tripod `10–15 m` beside the lane. Use **Smart 2-Point** (which snaps to your foot-strike running path and automatically corrects tripod tilt and non-parallel camera yaw), **Athlete Height** (zero-cone standing frame or pose estimate), or **Multi-Point (Lens)** if filming with an ultra-wide lens. See the full [Calibration & Video Capture Guide](/frontend/calibration).
+2. **Camera Placement & Calibration:** Film at `1×` (avoid `0.5×` ultra-wide) on a static tripod `10–15 m` beside the lane. Use **Smart 2-Point** (which snaps to your foot-strike running path and automatically corrects tripod tilt and non-parallel camera yaw), **Athlete Height** (zero-cone pose estimate — no standing frame needed), or **Multi-Point (Lens)** if filming with an ultra-wide lens. See the full [Calibration & Video Capture Guide](/frontend/calibration).
 3. **Physics Cross-Check:** Verify that $\overline{\text{SL}} \times \overline{\text{SF}}$ agrees with $\bar{v}_{\text{CoM}}$ within $20\%$ and that fly-zone $\int v\,\mathrm{d}t$ error is $\le 3\%$.
 
 ---

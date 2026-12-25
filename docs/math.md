@@ -254,7 +254,7 @@ When the camera is parallel ($r(u) \equiv 1$, or when the fitted gradient is $< 
 
 ### Athlete Height Mode & Anthropometric Cross-Check
 
-In **Athlete Height** mode (`evalHeightModeMeters`), horizontal distances project along the detected sloped ground axis $\hat{\mathbf{e}} = (\cos\theta_{\text{ground}}, \sin\theta_{\text{ground}})$ using either a clicked standing height (`height-standing`, optionally with two standing spots via `fitDualStandingPerspective`) or rigid pose bone proportions (`estimatePpmFromAthleteHeight`):
+In **Athlete Height** mode (`evalHeightModeMeters`), horizontal distances project along the detected sloped ground axis $\hat{\mathbf{e}} = (\cos\theta_{\text{ground}}, \sin\theta_{\text{ground}})$ using rigid pose bone proportions (`height-pose` / `estimatePpmFromAthleteHeight`) with optional pose-derived yaw perspective correction:
 
 $$\text{thigh} + \text{shank} = 0.491\,H, \qquad \text{thigh} + \text{shank} + \text{trunk} = 0.771\,H$$
 
