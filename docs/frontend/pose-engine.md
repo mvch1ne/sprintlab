@@ -69,24 +69,24 @@ Renders on a canvas element sized to the video. On each frame change it clears t
 
 `PoseOverlay` renders **outside** the CSS zoom/pan/flip transform wrapper and maps inference-frame pixels to screen canvas pixels via `videoNormToScreen` in `frontend/src/lib/viewportCoords.ts` (matching `object-fit: contain` + pan + zoom + `flipH`). Its backing store (`canvas.width` / `canvas.height`) is only resized when dimensions change to avoid GPU surface reallocation during playback.
 
-### Rendering Architecture & Modes (`poseRenderers.ts` + `pose3d.ts`)
+### Rendering Architecture & Modes (`poseRenderers.ts`, `ThreePoseViewport.tsx`, `pose3d.ts`)
 
-All five visualization modes scale limb and joint proportions dynamically from the athlete's on-screen torso length (`computeBodyUnit`), so overlays stay crisp and proportional across resolutions and 1×–8× zoom. Colors match the Telemetry panel throughout (**Left = Emerald `#4ade80`**, **Right = Warm Orange `#fb923c`**, **Core = Sky `#38bdf8`**, **CoM = Violet `#a78bfa`**):
+All five visualization modes scale limb and joint proportions dynamically from the athlete's on-screen torso length (`computeBodyUnit`) or torso-normalized 3D world units (`liftPoseTo3D`). Colors match the Telemetry panel throughout (**Left = Emerald `#4ade80`**, **Right = Warm Orange `#fb923c`**, **Core = Sky `#38bdf8`**, **CoM = Violet `#a78bfa`**):
 
-#### `video` (Pro Broadcast Skeleton)
-Draws a dark contrast halo beneath bilateral color strokes (`CONNECTIONS`), precision ring-and-core joint nodes, and a glowing ground-strike ring whenever a foot is in an active stance window.
+#### `video` (Broadcast Optical Skeleton)
+Draws anatomically tapered vector bones with dark contrast outlines and subtle inner specular highlights, depth-sorted far-side (`70%` opacity) → translucent ribcage/pelvis wireframe & connected spine/head halo (with forward gaze tick) → near-side (`98%` opacity), plus triangular foot wireframes, double-ring optical joint reticles, and glowing active-stance foot halos.
 
-#### `3d` (Interactive 3D Anatomical Mannequin & Virtual Track)
-Uses `frontend/src/lib/pose3d.ts` (`liftPoseTo3D`, `project3D`, `depthSort`) to lift 2D side-view keypoints into a torso-normalized 3D coordinate frame with anatomical lateral Z separation and dynamic pelvic/shoulder counter-rotation twist. Renders a Z-sorted 3D Phong-shaded mannequin (tapered capsules, 3D ribcage/pelvis quad, metallic ball joints, foot wedges, spherical head) over a scrolling 3D virtual track grid with cast shadows, 3D foot-strike ripple rings, and a luminous CoM ribbon. Drag anywhere on the canvas to orbit (`yaw`/`pitch`), scroll to zoom, or click the floating **3D Cam** presets (`Side`, `3/4 Chase`, `Front 45°`, `Overhead`).
+#### `3d` (Lazy-Loaded Three.js WebGL Biomechanics Studio)
+Lazy-loaded via `React.lazy` in `ThreePoseViewport.tsx` (so Three.js ships in its own code-split chunk) and driven imperatively at 60–144 fps via `updatePoseRef` using `liftPoseTo3D` (`frontend/src/lib/pose3d.ts`). Renders a Ralph Mann-inspired sculpted articulated athlete (`LatheGeometry` ribcage, pelvis, muscular thighs, gastrocnemius calves, upper/lower arms, sprint spike shoes, contoured head with forward visor, metallic ball joints) with 3-point PBR studio lighting and real `PCFSoftShadowMap` shadows onto a scrolling 3D athletics track lane, plus 3D stance ripple rings and a velocity-colored CoM trail + plumb line. Powered by `OrbitControls` with full 360° drag orbit, smooth mouse-wheel zoom (`useZoomPan` yields wheel events via `disableWheel`), right-drag pan, `+`/`−`/`Reset` zoom controls, and 4 presets (`Side`, `3/4 Chase`, `Front 45°`, `Overhead`).
 
 #### `mannequin` (2.5D Volumetric Overlay)
 Draws a sculpted 2.5D volumetric figure over a subtly dimmed (`44%`) video scrim, automatically depth-sorting far-side limbs behind the torso and near-side limbs in front based on `sprintDirection` and `flipH`, with perpendicular 3D cylindrical Phong gradients and cast ground shadows.
 
 #### `analytics` (Broadcast Kinematic HUD)
-Overlays the bilateral vector skeleton on full-brightness video alongside live on-body joint angle protractors (near/far knee interior angles and torso inclination from horizontal), a vertical CoM plumb line to the track floor, and a velocity-colored CoM motion ribbon (`sky → emerald → gold → orange`).
+Overlays the upgraded broadcast optical skeleton on full-brightness video alongside live on-body joint angle protractors (near/far knee interior angles and torso inclination from horizontal), a subtle downward hip vertical reference tick, a vertical CoM plumb line to the track floor, and a velocity-colored CoM motion ribbon (`sky → emerald → gold → orange`).
 
-#### `holo` (Cyber Blueprint Studio)
-Renders a deep radial studio backdrop with a perspective floor grid, dual-pass glowing volumetric capsules with bright inner energy filaments, glowing CoM motion trail, and neon foot-strike ripples.
+#### `holo` (Analytics HUD on Holo Studio Stage)
+Combines the complete **Analytics** kinematic HUD (live joint angle protractors, hip vertical reference tick, CoM plumb line, velocity-colored glowing CoM motion trail, plus shared step brackets & pulsing ground contacts) with a deep radial blueprint studio backdrop, perspective floor grid, dual-pass luminous volumetric skeleton with bright inner energy filaments, and neon foot-strike ripples.
 
 ### Shared Sprint & Annotation Overlays
 - **Step Brackets & Contact Nodes:** Forward-attributed step brackets (`a.stepLength` between consecutive alternating contacts `a → b`), rounded frosted-glass pill labels, active-stance pulsing rings, and detailed hover tooltips (`GCT`, `Flight · Step T`, `Swing · Stride T`, `Step L · Freq`).

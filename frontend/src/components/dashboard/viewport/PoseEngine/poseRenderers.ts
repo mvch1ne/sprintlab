@@ -1,4 +1,4 @@
-// ─── Broadcast 2D / 2.5D / 3D Pose & Sprint Overlay Renderers ────────────────
+// ─── Broadcast 2D / 2.5D Pose & Sprint Overlay Renderers ─────────────────────
 // Pure Canvas2D drawing routines used imperatively by PoseOverlay inside rAF.
 // Unified color language with Telemetry:
 //   Left  = Emerald (#4ade80)
@@ -8,15 +8,6 @@
 
 import type { Keypoint } from './usePoseLandmarker';
 import type { GroundContactEvent } from '../../useSprintMetrics';
-import { LANDMARKS, CONNECTIONS } from './poseConfig';
-import {
-  liftPoseTo3D,
-  project3D,
-  depthSort,
-  type Camera3D,
-  type Vec3,
-  type ProjectedPoint,
-} from '@/lib/pose3d';
 
 export type ViewMode = 'video' | '3d' | 'mannequin' | 'analytics' | 'holo';
 
@@ -41,9 +32,6 @@ export interface RenderContext2D {
 
 type Pt2 = { x: number; y: number };
 
-const LEFT_IDX = new Set([5, 7, 9, 11, 13, 15, 17, 18, 19]);
-const RIGHT_IDX = new Set([6, 8, 10, 12, 14, 16, 20, 21, 22]);
-
 export const PALETTE = {
   left: { base: '#4ade80', hi: '#dcfce7', shade: '#15803d', glow: '#22c55e' },
   right: { base: '#fb923c', hi: '#ffedd5', shade: '#c2410c', glow: '#f97316' },
@@ -51,7 +39,7 @@ export const PALETTE = {
   ceramic: { base: '#cbd5e1', hi: '#f8fafc', shade: '#334155', glow: '#94a3b8' },
   com: { base: '#a78bfa', hi: '#ede9fe', shade: '#5b21b6', glow: '#8b5cf6' },
   holoLeft: { base: '#34d399', hi: '#ecfdf5', shade: '#065f46', glow: '#10b981' },
-  holoRight: { base: '#f472b6', hi: '#fdf2f8', shade: '#9d174d', glow: '#ec4899' },
+  holoRight: { base: '#fb923c', hi: '#ffedd5', shade: '#9a3412', glow: '#f97316' },
   holoCore: { base: '#22d3ee', hi: '#ecfeff', shade: '#155e75', glow: '#06b6d4' },
 } as const;
 
@@ -110,9 +98,7 @@ export function drawRoundedPill(
 }
 
 // ── Proportional anatomical unit scale from on-screen skeleton ────────────────
-function computeBodyUnit(
-  get: (idx: number) => Pt2 | null,
-): number {
+function computeBodyUnit(get: (idx: number) => Pt2 | null): number {
   const lSho = get(5);
   const rSho = get(6);
   const lHip = get(11);
@@ -132,15 +118,127 @@ function computeBodyUnit(
   const lAnk = get(15);
   const rAnk = get(16);
   if (lHip && lAnk) {
-    return Math.max(3.5, Math.min(22, Math.hypot(lAnk.x - lHip.x, lAnk.y - lHip.y) / 9));
+    return Math.max(
+      3.5,
+      Math.min(22, Math.hypot(lAnk.x - lHip.x, lAnk.y - lHip.y) / 9),
+    );
   }
   if (rHip && rAnk) {
-    return Math.max(3.5, Math.min(22, Math.hypot(rAnk.x - rHip.x, rAnk.y - rHip.y) / 9));
+    return Math.max(
+      3.5,
+      Math.min(22, Math.hypot(rAnk.x - rHip.x, rAnk.y - rHip.y) / 9),
+    );
   }
   return 8;
 }
 
-// ── 3D-shaded anatomically tapered capsule (frustum with spherical endcaps) ───
+// ── Sleek tapered broadcast optical bone (for Video & Analytics skeleton) ────
+function drawTaperedVectorBone(
+  ctx: CanvasRenderingContext2D,
+  pa: Pt2 | null,
+  pb: Pt2 | null,
+  rA: number,
+  rB: number,
+  color: string,
+  alpha = 1,
+) {
+  if (!pa || !pb) return;
+  const dx = pb.x - pa.x;
+  const dy = pb.y - pa.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1.5) return;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(pa.x, pa.y);
+  ctx.rotate(Math.atan2(dy, dx));
+
+  // Tapered silhouette with rounded endcaps
+  ctx.beginPath();
+  ctx.arc(0, 0, rA, Math.PI / 2, (3 * Math.PI) / 2);
+  ctx.lineTo(len, -rB);
+  ctx.arc(len, 0, rB, -Math.PI / 2, Math.PI / 2);
+  ctx.closePath();
+
+  // Dark contrast halo stroke
+  ctx.strokeStyle = 'rgba(9, 9, 11, 0.72)';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  // Translucent filled bone body
+  ctx.fillStyle = color + 'd8';
+  ctx.fill();
+
+  // Subtle crisp inner highlight filament
+  ctx.beginPath();
+  ctx.moveTo(rA * 0.4, 0);
+  ctx.lineTo(len - rB * 0.4, 0);
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.lineWidth = Math.max(0.8, Math.min(rA, rB) * 0.35);
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawOpticalJointNode(
+  ctx: CanvasRenderingContext2D,
+  p: Pt2 | null,
+  r: number,
+  color: string,
+  alpha = 1,
+) {
+  if (!p) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  // Dark outer optical contrast ring
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r + 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+  ctx.fill();
+  // Colored ring
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  // Precision white center pinpoint
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, Math.max(1.2, r * 0.42), 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFootWireframe(
+  ctx: CanvasRenderingContext2D,
+  ank: Pt2 | null,
+  heel: Pt2 | null,
+  toe: Pt2 | null,
+  color: string,
+  alpha = 1,
+) {
+  if (!ank || (!heel && !toe)) return;
+  const h = heel ?? ank;
+  const t = toe ?? ank;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.moveTo(ank.x, ank.y);
+  ctx.lineTo(h.x, h.y);
+  ctx.lineTo(t.x, t.y);
+  ctx.closePath();
+  ctx.fillStyle = color + '30';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(9,9,11,0.7)';
+  ctx.lineWidth = 2.8;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ── 3D-shaded anatomically tapered capsule (for Mannequin mode) ──────────────
 function drawTaperedCapsule3D(
   ctx: CanvasRenderingContext2D,
   pa: Pt2 | null,
@@ -167,7 +265,6 @@ function drawTaperedCapsule3D(
   ctx.translate(pa.x, pa.y);
   ctx.rotate(angle);
 
-  // Perpendicular 3D cylindrical Phong lighting gradient
   const grad = ctx.createLinearGradient(0, -maxR, 0, maxR);
   grad.addColorStop(0.0, shade);
   grad.addColorStop(0.24, base);
@@ -176,7 +273,6 @@ function drawTaperedCapsule3D(
   grad.addColorStop(0.85, shade);
   grad.addColorStop(1.0, 'rgba(15,23,42,0.85)');
 
-  // Smooth tapered capsule contour
   ctx.beginPath();
   ctx.arc(0, 0, rA, Math.PI / 2, (3 * Math.PI) / 2);
   ctx.lineTo(len, -rB);
@@ -263,10 +359,10 @@ function drawFootWedge(
 // ── Velocity color helper for CoM motion ribbon ──────────────────────────────
 function speedColor(v: number): string {
   const t = Math.max(0, Math.min(1, v / 11));
-  if (t < 0.35) return '#38bdf8'; // sky (accel start)
-  if (t < 0.65) return '#34d399'; // emerald (drive)
-  if (t < 0.85) return '#facc15'; // yellow-gold (high speed)
-  return '#fb923c'; // orange (peak velocity)
+  if (t < 0.35) return '#38bdf8';
+  if (t < 0.65) return '#34d399';
+  if (t < 0.85) return '#facc15';
+  return '#fb923c';
 }
 
 function drawComMotionRibbon(
@@ -295,8 +391,8 @@ function drawComMotionRibbon(
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.strokeStyle = col;
-    ctx.globalAlpha = 0.15 + 0.75 * age;
-    ctx.lineWidth = 1.5 + 2.5 * age;
+    ctx.globalAlpha = 0.15 + 0.78 * age;
+    ctx.lineWidth = 1.5 + 2.6 * age;
     if (glow) {
       ctx.shadowColor = col;
       ctx.shadowBlur = 10 * age;
@@ -306,7 +402,7 @@ function drawComMotionRibbon(
   ctx.restore();
 }
 
-// ── Live joint angle protractor HUD (used in Analytics mode) ─────────────────
+// ── Live joint angle protractor HUD (shared by Analytics & Holo) ─────────────
 function drawAngleArcHUD(
   ctx: CanvasRenderingContext2D,
   a: Pt2 | null,
@@ -315,6 +411,7 @@ function drawAngleArcHUD(
   color: string,
   radius: number,
   labelPrefix = '',
+  glow = false,
 ) {
   if (!a || !b || !c) return;
   const angA = Math.atan2(a.y - b.y, a.x - b.x);
@@ -325,7 +422,6 @@ function drawAngleArcHUD(
   const deg = (Math.abs(delta) * 180) / Math.PI;
 
   ctx.save();
-  // Translucent filled wedge
   ctx.beginPath();
   ctx.moveTo(b.x, b.y);
   ctx.arc(b.x, b.y, radius, angA, angC, delta < 0);
@@ -333,11 +429,14 @@ function drawAngleArcHUD(
   ctx.fillStyle = color + '28';
   ctx.fill();
 
-  // Crisp arc border
   ctx.beginPath();
   ctx.arc(b.x, b.y, radius, angA, angC, delta < 0);
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.6;
+  if (glow) {
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+  }
   ctx.stroke();
   ctx.restore();
 
@@ -349,14 +448,13 @@ function drawAngleArcHUD(
     lx,
     ly,
     `${labelPrefix}${deg.toFixed(0)}°`,
-    color + 'aa',
+    color + 'bb',
     color,
-    'rgba(9,9,11,0.82)',
+    'rgba(9,9,11,0.86)',
     '600 9px "DM Mono", monospace',
   );
 }
 
-// ── Check if foot is currently in ground contact at currentFrame ─────────────
 function isFootActiveAtFrame(
   contacts: GroundContactEvent[],
   foot: 'left' | 'right',
@@ -367,80 +465,223 @@ function isFootActiveAtFrame(
   );
 }
 
-// =============================================================================
-// MODE 1: VIDEO — Crisp High-Contrast Pro Broadcast Skeleton over Video
-// =============================================================================
-export function renderVideoMode(rc: RenderContext2D) {
-  const { ctx, kp, toCanvas, isVisible, groundContacts, currentFrame } = rc;
+// ── Shared Kinematic Telemetry HUD (used by both Analytics AND Holo!) ────────
+function drawKinematicHUD(
+  rc: RenderContext2D,
+  u: number,
+  glow = false,
+) {
+  const { ctx, kp, toCanvas, isVisible, forwardSign } = rc;
   const get = (idx: number) => (isVisible(idx) ? toCanvas(kp[idx]) : null);
-  const u = computeBodyUnit(get);
-  const strokeW = Math.max(2, Math.min(4.2, u * 0.28));
 
-  const segColor = (a: number, b: number) => {
-    if (LEFT_IDX.has(a) && LEFT_IDX.has(b)) return PALETTE.left.base;
-    if (RIGHT_IDX.has(a) && RIGHT_IDX.has(b)) return PALETTE.right.base;
-    return PALETTE.core.base;
-  };
+  const nearIsRight = forwardSign === 1;
+  const nHip = get(nearIsRight ? 12 : 11);
+  const nKne = get(nearIsRight ? 14 : 13);
+  const nAnk = get(nearIsRight ? 16 : 15);
+  const nSho = get(nearIsRight ? 6 : 5);
+  const fKne = get(nearIsRight ? 13 : 14);
+  const fHip = get(nearIsRight ? 11 : 12);
+  const fAnk = get(nearIsRight ? 15 : 16);
+  const nearCol = nearIsRight ? PALETTE.right.base : PALETTE.left.base;
+  const farCol = nearIsRight ? PALETTE.left.base : PALETTE.right.base;
 
-  // Pass 1: dark contrast halo so skeleton reads cleanly on bright OR dark tracks
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const [a, b] of CONNECTIONS) {
-    if (!isVisible(a) || !isVisible(b)) continue;
-    const pa = toCanvas(kp[a]);
-    const pb = toCanvas(kp[b]);
-    ctx.beginPath();
-    ctx.moveTo(pa.x, pa.y);
-    ctx.lineTo(pb.x, pb.y);
-    ctx.strokeStyle = 'rgba(0,0,0,0.62)';
-    ctx.lineWidth = strokeW + 2.4;
-    ctx.stroke();
-  }
+  const arcR = Math.max(14, Math.min(26, u * 2.1));
+  drawAngleArcHUD(ctx, nHip, nKne, nAnk, nearCol, arcR, '', glow);
+  drawAngleArcHUD(ctx, fHip, fKne, fAnk, farCol, arcR * 0.85, '', glow);
 
-  // Pass 2: crisp bilateral color strokes
-  for (const [a, b] of CONNECTIONS) {
-    if (!isVisible(a) || !isVisible(b)) continue;
-    const pa = toCanvas(kp[a]);
-    const pb = toCanvas(kp[b]);
-    ctx.beginPath();
-    ctx.moveTo(pa.x, pa.y);
-    ctx.lineTo(pb.x, pb.y);
-    ctx.strokeStyle = segColor(a, b);
-    ctx.lineWidth = strokeW;
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Pass 3: precision ring-and-core joint nodes
-  const nodeR = Math.max(3, Math.min(5.5, u * 0.42));
-  for (const lmDef of LANDMARKS) {
-    if (!isVisible(lmDef.index)) continue;
-    const { x, y } = toCanvas(kp[lmDef.index]);
-    const col = LEFT_IDX.has(lmDef.index)
-      ? PALETTE.left.base
-      : RIGHT_IDX.has(lmDef.index)
-        ? PALETTE.right.base
-        : lmDef.region === 'face'
-          ? PALETTE.com.base
-          : PALETTE.core.base;
+  // Subtle vertical drop tick from near hip to make front-side thigh angle clear
+  if (nHip && nKne) {
     ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 3]);
     ctx.beginPath();
-    ctx.arc(x, y, nodeR + 1.2, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(9,9,11,0.82)';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(x, y, nodeR, 0, Math.PI * 2);
-    ctx.fillStyle = col;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(x, y, nodeR * 0.4, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffffff';
-    ctx.fill();
+    ctx.moveTo(nHip.x, nHip.y);
+    ctx.lineTo(nHip.x, nHip.y + arcR * 1.9);
+    ctx.stroke();
+    ctx.setLineDash([]);
     ctx.restore();
   }
 
-  // Pass 4: live stance pulse ring under active foot during ground contact
+  // Torso inclination from horizontal + CoM vertical plumb line
+  const shoMid =
+    get(5) && get(6)
+      ? { x: 0.5 * (get(5)!.x + get(6)!.x), y: 0.5 * (get(5)!.y + get(6)!.y) }
+      : nSho;
+  const hipMid =
+    get(11) && get(12)
+      ? {
+          x: 0.5 * (get(11)!.x + get(12)!.x),
+          y: 0.5 * (get(11)!.y + get(12)!.y),
+        }
+      : nHip;
+
+  if (shoMid && hipMid) {
+    const horizRef = { x: hipMid.x + forwardSign * arcR * 2, y: hipMid.y };
+    ctx.save();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(hipMid.x, hipMid.y);
+    ctx.lineTo(horizRef.x, horizRef.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+    drawAngleArcHUD(
+      ctx,
+      shoMid,
+      hipMid,
+      horizRef,
+      PALETTE.core.base,
+      arcR * 1.05,
+      'T ',
+      glow,
+    );
+
+    const feet = [get(17), get(20), get(15), get(16)].filter(
+      (p): p is Pt2 => p !== null,
+    );
+    if (feet.length > 0) {
+      const floorY = Math.max(...feet.map((p) => p.y));
+      ctx.save();
+      ctx.strokeStyle = 'rgba(167, 139, 250, 0.58)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(hipMid.x, hipMid.y);
+      ctx.lineTo(hipMid.x, floorY + 6);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(hipMid.x, floorY + 2, 3, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.com.base;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+// =============================================================================
+// MODE 1: VIDEO — Next-Gen Broadcast Optical Skeleton over Full Video
+// =============================================================================
+export function renderVideoMode(rc: RenderContext2D) {
+  const { ctx, kp, toCanvas, isVisible, forwardSign, groundContacts, currentFrame } = rc;
+  const get = (idx: number) => (isVisible(idx) ? toCanvas(kp[idx]) : null);
+  const u = computeBodyUnit(get);
+
+  const lSho = get(5), rSho = get(6);
+  const lElb = get(7), rElb = get(8);
+  const lWri = get(9), rWri = get(10);
+  const lHip = get(11), rHip = get(12);
+  const lKne = get(13), rKne = get(14);
+  const lAnk = get(15), rAnk = get(16);
+  const lToe = get(17), rToe = get(20);
+  const lHeel = get(19), rHeel = get(22);
+  const nose = get(0);
+
+  const shoMid =
+    lSho && rSho
+      ? { x: 0.5 * (lSho.x + rSho.x), y: 0.5 * (lSho.y + rSho.y) }
+      : (lSho ?? rSho);
+  const hipMid =
+    lHip && rHip
+      ? { x: 0.5 * (lHip.x + rHip.x), y: 0.5 * (lHip.y + rHip.y) }
+      : (lHip ?? rHip);
+
+  const bScale = Math.max(0.24, Math.min(0.45, 0.34));
+  const nodeR = Math.max(3, Math.min(5.2, u * 0.4));
+  const nearIsRight = forwardSign === 1;
+
+  const drawLimbSide = (side: 'left' | 'right', isNear: boolean) => {
+    const col = side === 'left' ? PALETTE.left.base : PALETTE.right.base;
+    const armCol = isNear ? PALETTE.ceramic.base : '#94a3b8';
+    const alpha = isNear ? 0.98 : 0.7;
+    const wMul = isNear ? 1.0 : 0.85;
+
+    const hip = side === 'left' ? lHip : rHip;
+    const kne = side === 'left' ? lKne : rKne;
+    const ank = side === 'left' ? lAnk : rAnk;
+    const heel = side === 'left' ? lHeel : rHeel;
+    const toe = side === 'left' ? lToe : rToe;
+    const sho = side === 'left' ? lSho : rSho;
+    const elb = side === 'left' ? lElb : rElb;
+    const wri = side === 'left' ? lWri : rWri;
+
+    // Anatomically tapered vector bones (leg + arm) + triangular foot wireframe
+    drawTaperedVectorBone(ctx, hip, kne, u * 0.48 * wMul, u * 0.30 * wMul, col, alpha);
+    drawTaperedVectorBone(ctx, kne, ank, u * 0.30 * wMul, u * 0.19 * wMul, col, alpha);
+    drawFootWireframe(ctx, ank, heel, toe, col, alpha);
+
+    drawTaperedVectorBone(ctx, sho, elb, u * 0.30 * wMul, u * 0.22 * wMul, armCol, alpha);
+    drawTaperedVectorBone(ctx, elb, wri, u * 0.22 * wMul, u * 0.15 * wMul, armCol, alpha);
+
+    // Optical-tracker double-ring joint reticles
+    drawOpticalJointNode(ctx, hip, nodeR * 1.05, col, alpha);
+    drawOpticalJointNode(ctx, kne, nodeR, col, alpha);
+    drawOpticalJointNode(ctx, ank, nodeR * 0.85, col, alpha);
+    drawOpticalJointNode(ctx, sho, nodeR * 0.95, PALETTE.core.base, alpha);
+    drawOpticalJointNode(ctx, elb, nodeR * 0.82, armCol, alpha);
+    drawOpticalJointNode(ctx, wri, nodeR * 0.72, armCol, alpha);
+  };
+
+  // 1. Far-side limbs first
+  drawLimbSide(nearIsRight ? 'left' : 'right', false);
+
+  // 2. Translucent ribcage/pelvis wireframe + central spine axis + minimalist head halo
+  if (lSho && rSho && lHip && rHip) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(lSho.x, lSho.y);
+    ctx.lineTo(rSho.x, rSho.y);
+    ctx.lineTo(rHip.x, rHip.y);
+    ctx.lineTo(lHip.x, lHip.y);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.11)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (shoMid && hipMid) {
+    drawTaperedVectorBone(ctx, shoMid, hipMid, u * bScale, u * 0.24, PALETTE.core.base, 0.92);
+
+    // Connected neck + sleek minimalist head halo ring with forward gaze tick
+    const tx = shoMid.x - hipMid.x;
+    const ty = shoMid.y - hipMid.y;
+    const tLen = Math.max(10, Math.hypot(tx, ty));
+    const headPos = nose
+      ? { x: 0.28 * shoMid.x + 0.72 * nose.x, y: 0.28 * shoMid.y + 0.72 * nose.y }
+      : { x: shoMid.x + (tx / tLen) * u * 1.75, y: shoMid.y + (ty / tLen) * u * 1.75 };
+    const headR = Math.max(5.5, u * 0.88);
+
+    drawTaperedVectorBone(ctx, shoMid, headPos, u * 0.20, u * 0.16, PALETTE.core.base, 0.85);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(headPos.x, headPos.y, headR, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(9, 9, 11, 0.72)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.strokeStyle = PALETTE.core.base;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    // Forward gaze tick
+    ctx.beginPath();
+    ctx.moveTo(headPos.x + forwardSign * headR * 0.65, headPos.y);
+    ctx.lineTo(headPos.x + forwardSign * headR * 1.32, headPos.y);
+    ctx.strokeStyle = PALETTE.core.hi;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 3. Near-side limbs on top
+  drawLimbSide(nearIsRight ? 'right' : 'left', true);
+
+  // 4. Live stance halo under active foot during ground contact
   for (const foot of ['left', 'right'] as const) {
     if (!isFootActiveAtFrame(groundContacts, foot, currentFrame)) continue;
     const footPt = get(foot === 'left' ? 17 : 20) ?? get(foot === 'left' ? 15 : 16);
@@ -448,11 +689,11 @@ export function renderVideoMode(rc: RenderContext2D) {
     const col = foot === 'left' ? PALETTE.left.base : PALETTE.right.base;
     ctx.save();
     ctx.strokeStyle = col;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.7;
     ctx.shadowColor = col;
     ctx.shadowBlur = 10;
     ctx.beginPath();
-    ctx.ellipse(footPt.x, footPt.y + 2, u * 1.4, u * 0.45, 0, 0, Math.PI * 2);
+    ctx.ellipse(footPt.x, footPt.y + 2, u * 1.45, u * 0.45, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -465,7 +706,6 @@ export function renderMannequinMode(rc: RenderContext2D) {
   const { ctx, cw, ch, kp, toCanvas, isVisible, forwardSign } = rc;
   const get = (idx: number) => (isVisible(idx) ? toCanvas(kp[idx]) : null);
 
-  // Subtle studio scrim so the sculpted 2.5D figure pops cleanly over the video
   ctx.save();
   ctx.fillStyle = 'rgba(9, 9, 11, 0.44)';
   ctx.fillRect(0, 0, cw, ch);
@@ -483,15 +723,18 @@ export function renderMannequinMode(rc: RenderContext2D) {
   const lHeel = get(19), rHeel = get(22);
   const nose = get(0);
 
-  const shoMid = lSho && rSho
-    ? { x: 0.5 * (lSho.x + rSho.x), y: 0.5 * (lSho.y + rSho.y) }
-    : (lSho ?? rSho);
-  const hipMid = lHip && rHip
-    ? { x: 0.5 * (lHip.x + rHip.x), y: 0.5 * (lHip.y + rHip.y) }
-    : (lHip ?? rHip);
+  const shoMid =
+    lSho && rSho
+      ? { x: 0.5 * (lSho.x + rSho.x), y: 0.5 * (lSho.y + rSho.y) }
+      : (lSho ?? rSho);
+  const hipMid =
+    lHip && rHip
+      ? { x: 0.5 * (lHip.x + rHip.x), y: 0.5 * (lHip.y + rHip.y) }
+      : (lHip ?? rHip);
 
-  // Soft cast ground shadow directly beneath athlete
-  const feet = [lToe, rToe, lHeel, rHeel, lAnk, rAnk].filter((p): p is Pt2 => p !== null);
+  const feet = [lToe, rToe, lHeel, rHeel, lAnk, rAnk].filter(
+    (p): p is Pt2 => p !== null,
+  );
   if (hipMid && feet.length > 0) {
     const floorY = Math.max(...feet.map((f) => f.y)) + u * 0.25;
     ctx.save();
@@ -512,11 +755,12 @@ export function renderMannequinMode(rc: RenderContext2D) {
     ctx.restore();
   }
 
-  // Near vs far side ordering: for LTR (+1), Right faces camera; for RTL (-1), Left faces camera
   const nearIsRight = forwardSign === 1;
   const drawSide = (side: 'left' | 'right', isNear: boolean) => {
     const pal = side === 'left' ? PALETTE.left : PALETTE.right;
-    const armPal = isNear ? PALETTE.ceramic : { base: '#94a3b8', hi: '#cbd5e1', shade: '#1e293b' };
+    const armPal = isNear
+      ? PALETTE.ceramic
+      : { base: '#94a3b8', hi: '#cbd5e1', shade: '#1e293b' };
     const alpha = isNear ? 0.98 : 0.72;
     const hip = side === 'left' ? lHip : rHip;
     const kne = side === 'left' ? lKne : rKne;
@@ -527,24 +771,20 @@ export function renderMannequinMode(rc: RenderContext2D) {
     const elb = side === 'left' ? lElb : rElb;
     const wri = side === 'left' ? lWri : rWri;
 
-    // Leg: tapered thigh + calf + foot wedge + 3D spherical joints
     drawTaperedCapsule3D(ctx, hip, kne, u * 0.95, u * 0.58, pal.base, pal.hi, pal.shade, alpha);
     drawTaperedCapsule3D(ctx, kne, ank, u * 0.56, u * 0.34, pal.base, pal.hi, pal.shade, alpha);
     drawFootWedge(ctx, ank, heel, toe, u, pal.base, pal.hi, pal.shade, alpha);
     drawJointSphere3D(ctx, kne, u * 0.55, pal.base, pal.hi, pal.shade, alpha);
     drawJointSphere3D(ctx, ank, u * 0.34, pal.base, pal.hi, pal.shade, alpha);
 
-    // Arm: tapered upper arm + forearm + wrist sphere
     drawTaperedCapsule3D(ctx, sho, elb, u * 0.54, u * 0.40, armPal.base, armPal.hi, armPal.shade, alpha);
     drawTaperedCapsule3D(ctx, elb, wri, u * 0.38, u * 0.26, armPal.base, armPal.hi, armPal.shade, alpha);
     drawJointSphere3D(ctx, elb, u * 0.40, armPal.base, armPal.hi, armPal.shade, alpha);
     drawJointSphere3D(ctx, wri, u * 0.28, armPal.base, armPal.hi, armPal.shade, alpha);
   };
 
-  // 1. Far side first
   drawSide(nearIsRight ? 'left' : 'right', false);
 
-  // 2. Sculpted 3D Torso (tapered ribcage + pelvis + neck + shaded head)
   if (shoMid && hipMid) {
     drawTaperedCapsule3D(
       ctx,
@@ -557,7 +797,6 @@ export function renderMannequinMode(rc: RenderContext2D) {
       PALETTE.core.shade,
       0.95,
     );
-    // Neck + 3D spherical head
     const tx = shoMid.x - hipMid.x;
     const ty = shoMid.y - hipMid.y;
     const tLen = Math.max(10, Math.hypot(tx, ty));
@@ -590,7 +829,6 @@ export function renderMannequinMode(rc: RenderContext2D) {
   drawJointSphere3D(ctx, lHip, u * 0.62, PALETTE.left.base, PALETTE.left.hi, PALETTE.left.shade, 0.92);
   drawJointSphere3D(ctx, rHip, u * 0.62, PALETTE.right.base, PALETTE.right.hi, PALETTE.right.shade, 0.92);
 
-  // 3. Near side on top
   drawSide(nearIsRight ? 'right' : 'left', true);
 }
 
@@ -598,95 +836,40 @@ export function renderMannequinMode(rc: RenderContext2D) {
 // MODE 3: ANALYTICS — Broadcast Kinematic HUD over Full Video
 // =============================================================================
 export function renderAnalyticsMode(rc: RenderContext2D) {
-  const { ctx, kp, toCanvas, isVisible, forwardSign, comTrail, currentFrame } = rc;
+  const { ctx, kp, toCanvas, isVisible, comTrail, currentFrame } = rc;
   const get = (idx: number) => (isVisible(idx) ? toCanvas(kp[idx]) : null);
   const u = computeBodyUnit(get);
 
-  // 1. Velocity-colored CoM motion ribbon trailing behind athlete
   drawComMotionRibbon(ctx, comTrail, currentFrame, toCanvas, false);
-
-  // 2. Crisp bilateral vector skeleton
   renderVideoMode(rc);
-
-  // 3. On-body live joint angle protractors (near-side knee, hip, torso inclination)
-  const nearIsRight = forwardSign === 1;
-  const nHip = get(nearIsRight ? 12 : 11);
-  const nKne = get(nearIsRight ? 14 : 13);
-  const nAnk = get(nearIsRight ? 16 : 15);
-  const nSho = get(nearIsRight ? 6 : 5);
-  const fKne = get(nearIsRight ? 13 : 14);
-  const fHip = get(nearIsRight ? 11 : 12);
-  const fAnk = get(nearIsRight ? 15 : 16);
-  const nearCol = nearIsRight ? PALETTE.right.base : PALETTE.left.base;
-  const farCol = nearIsRight ? PALETTE.left.base : PALETTE.right.base;
-
-  const arcR = Math.max(14, Math.min(26, u * 2.1));
-  drawAngleArcHUD(ctx, nHip, nKne, nAnk, nearCol, arcR);
-  drawAngleArcHUD(ctx, fHip, fKne, fAnk, farCol, arcR * 0.85);
-
-  // Torso inclination from horizontal (shoMid -> hipMid)
-  const shoMid = get(5) && get(6)
-    ? { x: 0.5 * (get(5)!.x + get(6)!.x), y: 0.5 * (get(5)!.y + get(6)!.y) }
-    : nSho;
-  const hipMid = get(11) && get(12)
-    ? { x: 0.5 * (get(11)!.x + get(12)!.x), y: 0.5 * (get(11)!.y + get(12)!.y) }
-    : nHip;
-
-  if (shoMid && hipMid) {
-    const horizRef = { x: hipMid.x + forwardSign * arcR * 2, y: hipMid.y };
-    ctx.save();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(hipMid.x, hipMid.y);
-    ctx.lineTo(horizRef.x, horizRef.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-    drawAngleArcHUD(ctx, shoMid, hipMid, horizRef, PALETTE.core.base, arcR * 1.05, 'T ');
-
-    // Vertical CoM plumb line down to ground plane
-    const feet = [get(17), get(20), get(15), get(16)].filter((p): p is Pt2 => p !== null);
-    if (feet.length > 0) {
-      const floorY = Math.max(...feet.map((p) => p.y));
-      ctx.save();
-      ctx.strokeStyle = 'rgba(167, 139, 250, 0.55)';
-      ctx.lineWidth = 1.1;
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(hipMid.x, hipMid.y);
-      ctx.lineTo(hipMid.x, floorY + 6);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.arc(hipMid.x, floorY + 2, 3, 0, Math.PI * 2);
-      ctx.fillStyle = PALETTE.com.base;
-      ctx.fill();
-      ctx.restore();
-    }
-  }
+  drawKinematicHUD(rc, u, false);
 }
 
 // =============================================================================
-// MODE 4: HOLO — Futuristic Studio Blueprint with Luminous Volumetric Glow
+// MODE 4: HOLO — Full Analytics Kinematic HUD on Futuristic Holo Studio Stage
 // =============================================================================
 export function renderHoloMode(rc: RenderContext2D) {
   const { ctx, cw, ch, kp, toCanvas, isVisible, comTrail, currentFrame, groundContacts } = rc;
   const get = (idx: number) => (isVisible(idx) ? toCanvas(kp[idx]) : null);
 
-  // Deep radial studio blueprint backdrop
+  // 1. Deep radial studio blueprint backdrop + perspective floor grid
   ctx.save();
-  const bg = ctx.createRadialGradient(cw * 0.5, ch * 0.45, 20, cw * 0.5, ch * 0.5, Math.max(cw, ch) * 0.75);
+  const bg = ctx.createRadialGradient(
+    cw * 0.5,
+    ch * 0.45,
+    20,
+    cw * 0.5,
+    ch * 0.5,
+    Math.max(cw, ch) * 0.75,
+  );
   bg.addColorStop(0, '#0f172a');
   bg.addColorStop(0.55, '#090d16');
   bg.addColorStop(1, '#04060a');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, cw, ch);
 
-  // Subtle perspective floor grid at bottom 28% of viewport
   const horizonY = ch * 0.68;
-  ctx.strokeStyle = 'rgba(34, 211, 238, 0.11)';
+  ctx.strokeStyle = 'rgba(34, 211, 238, 0.12)';
   ctx.lineWidth = 1;
   for (let row = 0; row <= 6; row++) {
     const t = Math.pow(row / 6, 1.55);
@@ -705,12 +888,19 @@ export function renderHoloMode(rc: RenderContext2D) {
   }
   ctx.restore();
 
-  // Glowing CoM trail
+  // 2. Velocity-colored glowing CoM motion trail
   drawComMotionRibbon(ctx, comTrail, currentFrame, toCanvas, true);
 
+  // 3. Dual-pass glowing volumetric skeleton
   const u = computeBodyUnit(get);
 
-  const drawGlowLimb = (pa: Pt2 | null, pb: Pt2 | null, rA: number, rB: number, col: string) => {
+  const drawGlowLimb = (
+    pa: Pt2 | null,
+    pb: Pt2 | null,
+    rA: number,
+    rB: number,
+    col: string,
+  ) => {
     if (!pa || !pb) return;
     const dx = pb.x - pa.x;
     const dy = pb.y - pa.y;
@@ -729,7 +919,6 @@ export function renderHoloMode(rc: RenderContext2D) {
     ctx.fillStyle = col + 'aa';
     ctx.fill();
 
-    // Inner energy core filament
     ctx.shadowBlur = 6;
     ctx.beginPath();
     ctx.moveTo(0, 0);
@@ -750,42 +939,58 @@ export function renderHoloMode(rc: RenderContext2D) {
   const lToe = get(17), rToe = get(20);
   const lHeel = get(19), rHeel = get(22);
   const nose = get(0);
-  const shoMid = lSho && rSho ? { x: 0.5 * (lSho.x + rSho.x), y: 0.5 * (lSho.y + rSho.y) } : (lSho ?? rSho);
-  const hipMid = lHip && rHip ? { x: 0.5 * (lHip.x + rHip.x), y: 0.5 * (lHip.y + rHip.y) } : (lHip ?? rHip);
+  const shoMid =
+    lSho && rSho
+      ? { x: 0.5 * (lSho.x + rSho.x), y: 0.5 * (lSho.y + rSho.y) }
+      : (lSho ?? rSho);
+  const hipMid =
+    lHip && rHip
+      ? { x: 0.5 * (lHip.x + rHip.x), y: 0.5 * (lHip.y + rHip.y) }
+      : (lHip ?? rHip);
 
   const cL = PALETTE.holoLeft.base;
   const cR = PALETTE.holoRight.base;
   const cC = PALETTE.holoCore.base;
 
-  drawGlowLimb(shoMid, hipMid, u * 0.95, u * 0.72, cC);
-  drawGlowLimb(lSho, rSho, u * 0.38, u * 0.38, cC);
-  drawGlowLimb(lHip, rHip, u * 0.38, u * 0.38, cC);
-  drawGlowLimb(lSho, lElb, u * 0.45, u * 0.34, cC);
-  drawGlowLimb(lElb, lWri, u * 0.32, u * 0.22, cC);
-  drawGlowLimb(rSho, rElb, u * 0.45, u * 0.34, cC);
-  drawGlowLimb(rElb, rWri, u * 0.32, u * 0.22, cC);
-  drawGlowLimb(lHip, lKne, u * 0.78, u * 0.48, cL);
-  drawGlowLimb(lKne, lAnk, u * 0.46, u * 0.28, cL);
-  drawGlowLimb(lHeel, lToe, u * 0.26, u * 0.22, cL);
-  drawGlowLimb(rHip, rKne, u * 0.78, u * 0.48, cR);
-  drawGlowLimb(rKne, rAnk, u * 0.46, u * 0.28, cR);
-  drawGlowLimb(rHeel, rToe, u * 0.26, u * 0.22, cR);
+  drawGlowLimb(shoMid, hipMid, u * 0.85, u * 0.65, cC);
+  drawGlowLimb(lSho, rSho, u * 0.34, u * 0.34, cC);
+  drawGlowLimb(lHip, rHip, u * 0.34, u * 0.34, cC);
+  drawGlowLimb(lSho, lElb, u * 0.42, u * 0.32, cC);
+  drawGlowLimb(lElb, lWri, u * 0.30, u * 0.20, cC);
+  drawGlowLimb(rSho, rElb, u * 0.42, u * 0.32, cC);
+  drawGlowLimb(rElb, rWri, u * 0.30, u * 0.20, cC);
+  drawGlowLimb(lHip, lKne, u * 0.72, u * 0.44, cL);
+  drawGlowLimb(lKne, lAnk, u * 0.42, u * 0.26, cL);
+  drawGlowLimb(lHeel, lToe, u * 0.24, u * 0.20, cL);
+  drawGlowLimb(rHip, rKne, u * 0.72, u * 0.44, cR);
+  drawGlowLimb(rKne, rAnk, u * 0.42, u * 0.26, cR);
+  drawGlowLimb(rHeel, rToe, u * 0.24, u * 0.20, cR);
 
-  if (nose) {
+  if (shoMid && hipMid) {
+    const tx = shoMid.x - hipMid.x;
+    const ty = shoMid.y - hipMid.y;
+    const tLen = Math.max(10, Math.hypot(tx, ty));
+    const headPos = nose
+      ? { x: 0.28 * shoMid.x + 0.72 * nose.x, y: 0.28 * shoMid.y + 0.72 * nose.y }
+      : { x: shoMid.x + (tx / tLen) * u * 1.75, y: shoMid.y + (ty / tLen) * u * 1.75 };
+    drawGlowLimb(shoMid, headPos, u * 0.24, u * 0.20, cC);
     ctx.save();
     ctx.shadowColor = cC;
     ctx.shadowBlur = 22;
     ctx.beginPath();
-    ctx.arc(nose.x, nose.y, u * 0.92, 0, Math.PI * 2);
-    ctx.fillStyle = cC + '88';
+    ctx.arc(headPos.x, headPos.y, u * 0.88, 0, Math.PI * 2);
+    ctx.fillStyle = cC + '55';
     ctx.fill();
     ctx.strokeStyle = '#ffffffcc';
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.restore();
   }
 
-  // Neon ground-strike ripples
+  // 4. Full Analytics Kinematic HUD on top of Holo stage!
+  drawKinematicHUD(rc, u, true);
+
+  // 5. Neon ground-strike ripples
   for (const foot of ['left', 'right'] as const) {
     if (!isFootActiveAtFrame(groundContacts, foot, currentFrame)) continue;
     const fp = get(foot === 'left' ? 17 : 20) ?? get(foot === 'left' ? 15 : 16);
@@ -795,326 +1000,14 @@ export function renderHoloMode(rc: RenderContext2D) {
     ctx.shadowColor = col;
     ctx.shadowBlur = 14;
     ctx.strokeStyle = col;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.ellipse(fp.x, fp.y + 3, u * 1.9, u * 0.55, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 0.45;
-    ctx.beginPath();
-    ctx.ellipse(fp.x, fp.y + 3, u * 3.0, u * 0.85, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-}
-
-// =============================================================================
-// MODE 5: 3D — Interactive Orbitable 3D Anatomical Mannequin & Virtual Track
-// =============================================================================
-export function render3DMode(
-  rc: RenderContext2D,
-  camera: Camera3D,
-) {
-  const { ctx, cw, ch, kp, forwardSign, currentFrame, groundContacts, comTrail } = rc;
-
-  // 1. Studio 3D sky-to-floor radial backdrop
-  ctx.save();
-  const bg = ctx.createRadialGradient(cw * 0.5, ch * 0.38, 10, cw * 0.5, ch * 0.5, Math.max(cw, ch) * 0.78);
-  bg.addColorStop(0, '#131c2e');
-  bg.addColorStop(0.55, '#0a0f1a');
-  bg.addColorStop(1, '#05070c');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, cw, ch);
-  ctx.restore();
-
-  const lifted = liftPoseTo3D(kp, forwardSign, 0.35);
-  if (!lifted) return;
-
-  const cx = cw * 0.5;
-  const cy = ch * 0.53;
-  const vpScale = Math.min(cw, ch) / 520;
-  const proj = (pt: Vec3): ProjectedPoint | null =>
-    project3D(pt, camera, cx, cy, vpScale, 1.35);
-
-  // 2. 3D Virtual Track Floor Grid (glides smoothly beneath runner based on originX)
-  const trackShift = (((lifted.originX * forwardSign) / lifted.scalePx) % 1 + 1) % 1;
-  ctx.save();
-  // Running lane tinted strip (z in [-0.9, +0.9])
-  const laneCorners = [
-    proj({ x: -5.5, y: 0, z: -0.95 }),
-    proj({ x: 5.5, y: 0, z: -0.95 }),
-    proj({ x: 5.5, y: 0, z: 0.95 }),
-    proj({ x: -5.5, y: 0, z: 0.95 }),
-  ];
-  if (laneCorners.every((c) => c !== null)) {
-    ctx.beginPath();
-    ctx.moveTo(laneCorners[0]!.x, laneCorners[0]!.y);
-    for (let k = 1; k < 4; k++) ctx.lineTo(laneCorners[k]!.x, laneCorners[k]!.y);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.045)';
-    ctx.fill();
-  }
-
-  // Longitudinal lane lines (along X)
-  for (let zi = -4; zi <= 4; zi++) {
-    const z = zi * 0.55;
-    const pA = proj({ x: -5.5, y: 0, z });
-    const pB = proj({ x: 5.5, y: 0, z });
-    if (!pA || !pB) continue;
-    ctx.beginPath();
-    ctx.moveTo(pA.x, pA.y);
-    ctx.lineTo(pB.x, pB.y);
-    ctx.strokeStyle =
-      Math.abs(zi) === 2
-        ? 'rgba(56, 189, 248, 0.28)'
-        : zi === 0
-          ? 'rgba(148, 163, 184, 0.22)'
-          : 'rgba(148, 163, 184, 0.09)';
-    ctx.lineWidth = Math.abs(zi) === 2 ? 1.4 : 0.9;
-    ctx.stroke();
-  }
-
-  // Transverse distance tick lines (scrolling smoothly as runner progresses!)
-  for (let xi = -5; xi <= 6; xi++) {
-    const x = xi - trackShift;
-    const pA = proj({ x, y: 0, z: -2.2 });
-    const pB = proj({ x, y: 0, z: 2.2 });
-    if (!pA || !pB) continue;
-    const fade = Math.max(0.05, 1 - Math.abs(x) / 6.2);
-    ctx.beginPath();
-    ctx.moveTo(pA.x, pA.y);
-    ctx.lineTo(pB.x, pB.y);
-    ctx.strokeStyle = `rgba(148, 163, 184, ${(0.18 * fade).toFixed(3)})`;
-    ctx.lineWidth = 0.9;
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 3. Soft 3D contact shadow on track floor beneath CoM
-  if (lifted.com) {
-    const shadowCenter = proj({ x: lifted.com.x, y: 0, z: 0 });
-    if (shadowCenter) {
-      const rx = 0.55 * shadowCenter.perspScale;
-      const ry = Math.max(4, rx * Math.max(0.18, Math.sin(Math.abs(camera.pitch))));
-      ctx.save();
-      const sg = ctx.createRadialGradient(
-        shadowCenter.x,
-        shadowCenter.y,
-        rx * 0.1,
-        shadowCenter.x,
-        shadowCenter.y,
-        rx,
-      );
-      sg.addColorStop(0, 'rgba(0, 0, 0, 0.62)');
-      sg.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = sg;
-      ctx.beginPath();
-      ctx.ellipse(shadowCenter.x, shadowCenter.y, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
-  // 4. 3D Ground Contact Ripple Rings on virtual track floor
-  for (const foot of ['left', 'right'] as const) {
-    if (!isFootActiveAtFrame(groundContacts, foot, currentFrame)) continue;
-    const foot3 = lifted.joints.get(foot === 'left' ? 17 : 20) ?? lifted.joints.get(foot === 'left' ? 15 : 16);
-    if (!foot3) continue;
-    const ringC = proj({ x: foot3.x, y: 0.01, z: foot3.z });
-    if (!ringC) continue;
-    const col = foot === 'left' ? PALETTE.left.base : PALETTE.right.base;
-    const rx = 0.28 * ringC.perspScale;
-    const ry = Math.max(3, rx * Math.max(0.22, Math.sin(Math.abs(camera.pitch))));
-    ctx.save();
-    ctx.strokeStyle = col;
-    ctx.shadowColor = col;
-    ctx.shadowBlur = 12;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.ellipse(ringC.x, ringC.y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.ellipse(fp.x, fp.y + 3, u * 1.8, u * 0.52, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 0.45;
     ctx.beginPath();
-    ctx.ellipse(ringC.x, ringC.y, rx * 1.6, ry * 1.6, 0, 0, Math.PI * 2);
+    ctx.ellipse(fp.x, fp.y + 3, u * 2.9, u * 0.82, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
-  }
-
-  // 5. 3D Luminous CoM Motion Ribbon trailing behind athlete
-  if (comTrail && comTrail.length > 2) {
-    const startF = Math.max(0, currentFrame - 35);
-    const endF = Math.min(comTrail.length - 1, currentFrame);
-    ctx.save();
-    ctx.lineCap = 'round';
-    for (let i = startF + 1; i <= endF; i++) {
-      const a2 = comTrail[i - 1];
-      const b2 = comTrail[i];
-      if (a2.x == null || a2.y == null || b2.x == null || b2.y == null) continue;
-      const pA = proj({
-        x: ((a2.x - lifted.originX) * forwardSign) / lifted.scalePx,
-        y: (lifted.originY - a2.y) / lifted.scalePx,
-        z: 0,
-      });
-      const pB = proj({
-        x: ((b2.x - lifted.originX) * forwardSign) / lifted.scalePx,
-        y: (lifted.originY - b2.y) / lifted.scalePx,
-        z: 0,
-      });
-      if (!pA || !pB) continue;
-      const age = (i - startF) / Math.max(1, endF - startF);
-      const col = speedColor(b2.speed ?? 6);
-      ctx.beginPath();
-      ctx.moveTo(pA.x, pA.y);
-      ctx.lineTo(pB.x, pB.y);
-      ctx.strokeStyle = col;
-      ctx.globalAlpha = 0.12 + 0.75 * age;
-      ctx.lineWidth = 1.2 + 2.4 * age;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // 6. Build Z-sorted 3D anatomical primitives (painter's algorithm!)
-  type DrawItem = { depth: number; draw: () => void };
-  const items: DrawItem[] = [];
-
-  const addCapsule3D = (
-    a: Vec3 | undefined | null,
-    b: Vec3 | undefined | null,
-    rA: number,
-    rB: number,
-    pal: { base: string; hi: string; shade: string },
-  ) => {
-    if (!a || !b) return;
-    const pa = proj(a);
-    const pb = proj(b);
-    if (!pa || !pb) return;
-    const depth = 0.5 * (pa.depth + pb.depth);
-    items.push({
-      depth,
-      draw: () =>
-        drawTaperedCapsule3D(
-          ctx,
-          pa,
-          pb,
-          rA * pa.perspScale,
-          rB * pb.perspScale,
-          pal.base,
-          pal.hi,
-          pal.shade,
-          0.98,
-        ),
-    });
-  };
-
-  const addSphere3D = (
-    p: Vec3 | undefined | null,
-    r: number,
-    pal: { base: string; hi: string; shade: string },
-  ) => {
-    if (!p) return;
-    const pp = proj(p);
-    if (!pp) return;
-    items.push({
-      depth: pp.depth - 0.01,
-      draw: () => drawJointSphere3D(ctx, pp, r * pp.perspScale, pal.base, pal.hi, pal.shade, 0.98),
-    });
-  };
-
-  const addFoot3D = (
-    ank: Vec3 | undefined,
-    heel: Vec3 | undefined,
-    toe: Vec3 | undefined,
-    pal: { base: string; hi: string; shade: string },
-  ) => {
-    if (!ank || (!heel && !toe)) return;
-    const pA = proj(ank);
-    const pH = heel ? proj(heel) : pA;
-    const pT = toe ? proj(toe) : pA;
-    if (!pA || !pH || !pT) return;
-    const depth = (pA.depth + pH.depth + pT.depth) / 3;
-    items.push({
-      depth,
-      draw: () =>
-        drawFootWedge(ctx, pA, pH, pT, 0.14 * pA.perspScale, pal.base, pal.hi, pal.shade, 0.98),
-    });
-  };
-
-  const j = lifted.joints;
-
-  // Sculpted 3D Torso Quad (ribcage + pelvis)
-  const lSho3 = j.get(5), rSho3 = j.get(6), lHip3 = j.get(11), rHip3 = j.get(12);
-  if (lSho3 && rSho3 && lHip3 && rHip3) {
-    const pLS = proj(lSho3), pRS = proj(rSho3), pLH = proj(lHip3), pRH = proj(rHip3);
-    if (pLS && pRS && pLH && pRH) {
-      const depth = 0.25 * (pLS.depth + pRS.depth + pLH.depth + pRH.depth);
-      items.push({
-        depth,
-        draw: () => {
-          ctx.save();
-          ctx.beginPath();
-          ctx.moveTo(pLS.x, pLS.y);
-          ctx.lineTo(pRS.x, pRS.y);
-          ctx.lineTo(pRH.x, pRH.y);
-          ctx.lineTo(pLH.x, pLH.y);
-          ctx.closePath();
-          const minY = Math.min(pLS.y, pRS.y, pLH.y, pRH.y);
-          const maxY = Math.max(pLS.y, pRS.y, pLH.y, pRH.y);
-          const g = ctx.createLinearGradient(0, minY, 0, maxY + 1);
-          g.addColorStop(0, PALETTE.core.hi);
-          g.addColorStop(0.45, PALETTE.core.base);
-          g.addColorStop(1, PALETTE.core.shade);
-          ctx.fillStyle = g;
-          ctx.globalAlpha = 0.92;
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(0,0,0,0.45)';
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-          ctx.restore();
-        },
-      });
-    }
-  } else {
-    addCapsule3D(lifted.shoMid, lifted.hipMid, 0.22, 0.17, PALETTE.core);
-  }
-
-  // Spine core, collar, pelvis bars, neck & head
-  addCapsule3D(lifted.shoMid, lifted.hipMid, 0.16, 0.14, PALETTE.core);
-  addCapsule3D(lSho3, rSho3, 0.11, 0.11, PALETTE.core);
-  addCapsule3D(lHip3, rHip3, 0.12, 0.12, PALETTE.core);
-  addCapsule3D(lifted.shoMid, lifted.neck, 0.08, 0.07, PALETTE.ceramic);
-  addSphere3D(lifted.headCenter, 0.19, PALETTE.ceramic);
-
-  // Left leg (Emerald)
-  addCapsule3D(j.get(11), j.get(13), 0.145, 0.095, PALETTE.left);
-  addCapsule3D(j.get(13), j.get(15), 0.092, 0.058, PALETTE.left);
-  addFoot3D(j.get(15), j.get(19), j.get(17), PALETTE.left);
-  addSphere3D(j.get(11), 0.11, PALETTE.left);
-  addSphere3D(j.get(13), 0.09, PALETTE.left);
-  addSphere3D(j.get(15), 0.06, PALETTE.left);
-
-  // Right leg (Warm Orange)
-  addCapsule3D(j.get(12), j.get(14), 0.145, 0.095, PALETTE.right);
-  addCapsule3D(j.get(14), j.get(16), 0.092, 0.058, PALETTE.right);
-  addFoot3D(j.get(16), j.get(22), j.get(20), PALETTE.right);
-  addSphere3D(j.get(12), 0.11, PALETTE.right);
-  addSphere3D(j.get(14), 0.09, PALETTE.right);
-  addSphere3D(j.get(16), 0.06, PALETTE.right);
-
-  // Left & Right arms (Ceramic slate with bilateral shoulder caps)
-  addCapsule3D(j.get(5), j.get(7), 0.09, 0.068, PALETTE.ceramic);
-  addCapsule3D(j.get(7), j.get(9), 0.064, 0.045, PALETTE.ceramic);
-  addSphere3D(j.get(5), 0.095, PALETTE.core);
-  addSphere3D(j.get(7), 0.068, PALETTE.ceramic);
-  addSphere3D(j.get(9), 0.05, PALETTE.ceramic);
-
-  addCapsule3D(j.get(6), j.get(8), 0.09, 0.068, PALETTE.ceramic);
-  addCapsule3D(j.get(8), j.get(10), 0.064, 0.045, PALETTE.ceramic);
-  addSphere3D(j.get(6), 0.095, PALETTE.core);
-  addSphere3D(j.get(8), 0.068, PALETTE.ceramic);
-  addSphere3D(j.get(10), 0.05, PALETTE.ceramic);
-
-  // Draw all 3D primitives strictly back-to-front
-  for (const item of depthSort(items, (it) => it.depth)) {
-    item.draw();
   }
 }

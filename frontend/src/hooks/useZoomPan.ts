@@ -14,7 +14,7 @@ const ZOOM_SPEED = 0.005;
  * Manages viewport zoom/pan state and pointer interactions.
  * Panning is blocked when an overlay tool is active (calibrating, measuring, etc.).
  */
-export function useZoomPan(toolActive: boolean) {
+export function useZoomPan(toolActive: boolean, disableWheel = false) {
   const [transform, setTransform] = useState<Transform>({ scale: 1, x: 0, y: 0 });
   const [panMode, setPanMode] = useState(false);
   const mainRef = useRef<HTMLDivElement>(null);
@@ -37,7 +37,7 @@ export function useZoomPan(toolActive: boolean) {
   // Wheel zoom
   useEffect(() => {
     const el = mainRef.current;
-    if (!el) return;
+    if (!el || disableWheel) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -61,7 +61,7 @@ export function useZoomPan(toolActive: boolean) {
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [clampPan]);
+  }, [clampPan, disableWheel]);
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {

@@ -42,11 +42,11 @@ The toolbar exposes five curated broadcast and 3D visualization modes (all shari
 
 | Mode | Label | Background | Style |
 | --- | --- | --- | --- |
-| `video` | VIDEO | Video | High-contrast broadcast skeleton with dark contrast halo, ring-and-core joints, and live stance foot-strike pulse rings |
-| `3d` | 3D | Studio 3D | Interactive orbitable 3D-lifted anatomical mannequin (`pose3d.ts`) with drag-to-orbit, scroll-to-zoom, 4 camera presets (`Side`, `3/4 Chase`, `Front 45°`, `Overhead`), scrolling virtual track floor, cast shadow, 3D foot-strike ripples, and CoM ribbon |
+| `video` | VIDEO | Video | Next-gen broadcast optical skeleton: tapered vector bones, connected spine + translucent ribcage/pelvis wireframe, minimalist head halo with gaze tick, far/near depth layering, optical double-ring joints, triangular foot wireframes, and live stance foot-strike halos |
+| `3d` | 3D | Three.js WebGL | Lazy-loaded Three.js 3D studio (`ThreePoseViewport.tsx`) featuring a Ralph Mann-inspired sculpted articulated athlete (`LatheGeometry` ribcage, pelvis, quad/hamstring thighs, calves, arms, sprint spikes, contoured head with visor), real PBR soft shadows on a scrolling 3D track lane, 3D contact ripples, CoM plumb line + speed ribbon, and full `OrbitControls` (drag orbit, wheel & button zoom, right-drag pan, `Side` / `3/4 Chase` / `Front 45°` / `Overhead` presets) |
 | `mannequin` | MANNEQUIN | Dimmed Video | Sculpted 2.5D volumetric figure with automatic near/far depth sorting, Phong-shaded tapered limb capsules, 3D joint spheres, foot wedges, and ground shadow |
-| `analytics` | ANALYTICS | Video | Broadcast kinematic HUD: live on-body joint angle protractors (knees & torso inclination), CoM vertical plumb line, and velocity-colored CoM motion trail |
-| `holo` | HOLO | Studio Dark | Futuristic blueprint studio with perspective floor grid, dual-pass glowing volumetric capsules, energy core filaments, and neon contact ripples |
+| `analytics` | ANALYTICS | Video | Broadcast kinematic HUD over full video: live on-body joint angle protractors (knees & torso inclination), hip vertical reference tick, CoM vertical plumb line, and velocity-colored CoM motion trail |
+| `holo` | HOLO | Studio Dark | Full Analytics kinematic HUD (live joint angle protractors, CoM plumb line, glowing velocity ribbon, neon stance ripples) over a futuristic dark blueprint studio with perspective floor grid and dual-pass glowing volumetric skeleton |
 
 ## Zoom, Pan & Unified Coordinates
 

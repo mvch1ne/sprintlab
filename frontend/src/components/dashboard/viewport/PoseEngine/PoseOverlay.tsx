@@ -10,13 +10,11 @@ import {
   screenToVideoNorm,
   type ViewportTransform,
 } from '@/lib/viewportCoords';
-import { CAMERA_PRESETS, type Camera3D } from '@/lib/pose3d';
 import {
   renderVideoMode,
   renderMannequinMode,
   renderAnalyticsMode,
   renderHoloMode,
-  render3DMode,
   drawRoundedPill,
   roundedRectPath,
   PALETTE,
@@ -76,9 +74,6 @@ interface Props {
   sprintDirection?: 'ltr' | 'rtl';
   flipH?: boolean;
   transform?: ViewportTransform;
-  // Interactive 3D orbit camera (used in '3d' mode)
-  camera3D?: Camera3D;
-  onCamera3DChange?: (cam: Camera3D) => void;
 }
 
 const SCORE_THRESHOLD = 0.43;
@@ -111,22 +106,9 @@ export const PoseOverlay = ({
   sprintDirection = 'ltr',
   flipH = false,
   transform = DEFAULT_TRANSFORM,
-  camera3D = CAMERA_PRESETS.chase,
-  onCamera3DChange,
 }: Props) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const mousePosRef = useRef<{ x: number; y: number } | null>(null);
-  const camRef = useRef<Camera3D>(camera3D);
-  const orbitDragRef = useRef<{
-    startX: number;
-    startY: number;
-    startYaw: number;
-    startPitch: number;
-  } | null>(null);
-
-  useEffect(() => {
-    camRef.current = camera3D;
-  }, [camera3D]);
 
   // Single consolidated ref for latest non-keypoint props so imperative draw
   // and mouse handlers never go stale without separate ref/effect pairs.
@@ -155,7 +137,6 @@ export const PoseOverlay = ({
     sprintDirection,
     flipH,
     transform,
-    onCamera3DChange,
   });
 
   useEffect(() => {
@@ -184,7 +165,6 @@ export const PoseOverlay = ({
       sprintDirection,
       flipH,
       transform,
-      onCamera3DChange,
     };
   }, [
     frameWidth,
@@ -211,7 +191,6 @@ export const PoseOverlay = ({
     sprintDirection,
     flipH,
     transform,
-    onCamera3DChange,
   ]);
 
   // Annotation interaction state
@@ -314,13 +293,9 @@ export const PoseOverlay = ({
         comTrail: st.comTrail,
       };
 
-      // 1. Primary pose / 3D renderer
+      // 1. Primary 2D/2.5D pose renderer ('3d' mode is rendered by ThreePoseViewport)
       const curVM = st.viewMode;
-      if (curVM === '3d') {
-        render3DMode(rc, camRef.current);
-        // 3D mode has its own virtual track space — skip 2D video-space annotations
-        return;
-      } else if (curVM === 'mannequin') {
+      if (curVM === 'mannequin') {
         renderMannequinMode(rc);
       } else if (curVM === 'analytics') {
         renderAnalyticsMode(rc);
@@ -756,7 +731,6 @@ export const PoseOverlay = ({
     sprintDirection,
     flipH,
     transform,
-    camera3D,
     currentFrame,
     drawKp,
   ]);
@@ -778,20 +752,6 @@ export const PoseOverlay = ({
     const my = e.clientY - rect.top;
     mousePosRef.current = { x: mx, y: my };
 
-    if (orbitDragRef.current) {
-      const d = orbitDragRef.current;
-      const dx = mx - d.startX;
-      const dy = my - d.startY;
-      const nextCam: Camera3D = {
-        ...camRef.current,
-        yaw: d.startYaw + dx * 0.009,
-        pitch: Math.max(-0.25, Math.min(1.35, d.startPitch + dy * 0.007)),
-      };
-      camRef.current = nextCam;
-      if (currentKpRef.current) drawKp(currentKpRef.current);
-      return;
-    }
-
     if (draggingRef.current) {
       const { id, offsetX, offsetY } = draggingRef.current;
       tempDragRef.current = {
@@ -804,25 +764,12 @@ export const PoseOverlay = ({
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const st = latestRef.current;
+    if (st.annotateMode === 'off') return;
+    e.stopPropagation(); // prevent viewport pan
     const canvas = e.currentTarget;
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-
-    // 3D interactive orbit drag
-    if (st.viewMode === '3d' && st.annotateMode === 'off') {
-      e.stopPropagation();
-      orbitDragRef.current = {
-        startX: mx,
-        startY: my,
-        startYaw: camRef.current.yaw,
-        startPitch: camRef.current.pitch,
-      };
-      return;
-    }
-
-    if (st.annotateMode === 'off') return;
-    e.stopPropagation(); // prevent viewport pan
     const cw = rect.width;
     const ch = rect.height;
     const contacts = st.groundContacts;
@@ -891,13 +838,6 @@ export const PoseOverlay = ({
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const st = latestRef.current;
-
-    if (orbitDragRef.current) {
-      orbitDragRef.current = null;
-      st.onCamera3DChange?.({ ...camRef.current });
-      return;
-    }
-
     if (st.annotateMode === 'off') return;
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
@@ -942,25 +882,8 @@ export const PoseOverlay = ({
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    const st = latestRef.current;
-    if (st.viewMode !== '3d') return;
-    e.stopPropagation();
-    const nextDist = Math.max(
-      1.8,
-      Math.min(6.5, camRef.current.distance + e.deltaY * 0.0025),
-    );
-    camRef.current = { ...camRef.current, distance: nextDist };
-    if (currentKpRef.current) drawKp(currentKpRef.current);
-    st.onCamera3DChange?.({ ...camRef.current });
-  };
-
   const handleMouseLeave = () => {
     mousePosRef.current = null;
-    if (orbitDragRef.current) {
-      orbitDragRef.current = null;
-      latestRef.current.onCamera3DChange?.({ ...camRef.current });
-    }
     if (draggingRef.current) {
       draggingRef.current = null;
       tempDragRef.current = null;
@@ -974,9 +897,7 @@ export const PoseOverlay = ({
       ? annotateMode === 'start' || annotateMode === 'finish'
         ? 'cell'
         : 'crosshair'
-      : viewMode === '3d'
-        ? 'grab'
-        : 'default';
+      : 'default';
 
   return (
     <canvas
@@ -986,7 +907,6 @@ export const PoseOverlay = ({
       onMouseMove={handleMouseMove}
       onMouseDown={handleMouseDown}
       onMouseUp={handleMouseUp}
-      onWheel={handleWheel}
       onMouseLeave={handleMouseLeave}
     />
   );

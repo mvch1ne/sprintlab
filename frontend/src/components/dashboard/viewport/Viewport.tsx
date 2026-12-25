@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo, lazy, Suspense } from 'react';
 import { FilePlayIcon, Clock, Upload, Layers, Box, Pencil, Eye, EyeOff, Zap, Activity, Scaling, ZoomIn, ZoomOut, Hand } from 'lucide-react';
 import { VideoLayer } from './VideoLayer';
 import { ControlPanel } from './ControlPanel';
@@ -8,7 +8,10 @@ import { MeasurementOverlay } from './CalibrationAndMeasurements/MeasurementOver
 import { MeasurementPanel } from './CalibrationAndMeasurements/MeasurementPanel';
 import { PoseOverlay } from './PoseEngine/PoseOverlay';
 import type { ViewMode, SprintMarker, ComTrailPoint } from './PoseEngine/PoseOverlay';
-import { CAMERA_PRESETS, type Camera3D, type CameraPresetKey } from '@/lib/pose3d';
+import type { ThreeCameraHandle } from './PoseEngine/ThreePoseViewport';
+import type { CameraPresetKey } from '@/lib/pose3d';
+
+const ThreePoseViewport = lazy(() => import('./PoseEngine/ThreePoseViewport'));
 import { PosePanel } from './PoseEngine/PosePanel';
 import { usePoseLandmarker } from './PoseEngine/usePoseLandmarker';
 import type { Keypoint } from './PoseEngine/usePoseLandmarker';
@@ -52,7 +55,8 @@ export const Viewport = () => {
   const [poseEnabled, setPoseEnabled] = useState(false);
   const [showPosePanel, setShowPosePanel] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('video');
-  const [camera3D, setCamera3D] = useState<Camera3D>(CAMERA_PRESETS.chase);
+  const threePoseRef = useRef<((kp: Keypoint[]) => void) | null>(null);
+  const threeCamRef = useRef<ThreeCameraHandle | null>(null);
   const [skeletonHidden, setSkeletonHidden] = useState(false);
   const [flipH, setFlipH] = useState(false);
   const [startFrame, setStartFrame] = useState<number | null>(null);
@@ -198,7 +202,7 @@ export const Viewport = () => {
     onPointerUp: zoomPointerUp,
     resetTransform: zoomResetTransform,
     zoomLabel,
-  } = useZoomPan(toolActive);
+  } = useZoomPan(toolActive, viewMode === '3d');
 
   // ── Wire up resetAll now that all hooks are available ───────────────────
   useEffect(() => {
@@ -540,25 +544,25 @@ export const Viewport = () => {
                 </span>
                 <div className="flex items-center border border-zinc-300 dark:border-zinc-700 rounded-sm overflow-hidden">
                   <button
-                    onClick={zoomOut}
-                    disabled={zoomTransform.scale <= 1}
+                    onClick={viewMode === '3d' ? () => threeCamRef.current?.zoomBy(1.22) : zoomOut}
+                    disabled={viewMode !== '3d' && zoomTransform.scale <= 1}
                     title="Zoom out"
                     className="px-1 h-3.5 flex items-center text-zinc-500 hover:text-zinc-200 disabled:opacity-30 cursor-pointer border-r border-zinc-300 dark:border-zinc-700"
                   >
                     <ZoomOut className="h-2.5 w-2.5" />
                   </button>
                   <button
-                    onClick={zoomResetTransform}
-                    title="Reset zoom"
+                    onClick={viewMode === '3d' ? () => threeCamRef.current?.reset() : zoomResetTransform}
+                    title={viewMode === '3d' ? 'Reset 3D camera' : 'Reset zoom'}
                     className={`px-1 h-3.5 text-[9px] tabular-nums cursor-pointer border-r border-zinc-300 dark:border-zinc-700 ${
-                      zoomLabel ? 'text-sky-400' : 'text-zinc-500'
+                      zoomLabel || viewMode === '3d' ? 'text-sky-400' : 'text-zinc-500'
                     }`}
                   >
-                    {zoomLabel ?? '1.0×'}
+                    {viewMode === '3d' ? '3D' : (zoomLabel ?? '1.0×')}
                   </button>
                   <button
-                    onClick={zoomIn}
-                    disabled={zoomTransform.scale >= 8}
+                    onClick={viewMode === '3d' ? () => threeCamRef.current?.zoomBy(0.82) : zoomIn}
+                    disabled={viewMode !== '3d' && zoomTransform.scale >= 8}
                     title="Zoom in"
                     className="px-1 h-3.5 flex items-center text-zinc-500 hover:text-zinc-200 disabled:opacity-30 cursor-pointer border-r border-zinc-300 dark:border-zinc-700"
                   >
@@ -598,11 +602,11 @@ export const Viewport = () => {
             <div className="flex items-center border border-zinc-300 dark:border-zinc-700 rounded-sm overflow-hidden">
               {(
                 [
-                  { mode: 'video', label: 'Video', title: 'High-contrast broadcast skeleton over video' },
-                  { mode: '3d', label: '3D', title: 'Interactive orbitable 3D mannequin & virtual track' },
+                  { mode: 'video', label: 'Video', title: 'Broadcast optical skeleton over video' },
+                  { mode: '3d', label: '3D', title: 'Interactive Three.js 3D sculpted athlete & virtual track' },
                   { mode: 'mannequin', label: 'Mannequin', title: 'Sculpted 2.5D volumetric figure over dimmed video' },
-                  { mode: 'analytics', label: 'Analytics', title: 'Broadcast telemetry HUD: live joint angle protractors & CoM ribbon' },
-                  { mode: 'holo', label: 'Holo', title: 'Futuristic glowing blueprint studio view' },
+                  { mode: 'analytics', label: 'Analytics', title: 'Broadcast kinematic HUD: live joint angle protractors & CoM ribbon' },
+                  { mode: 'holo', label: 'Holo', title: 'Analytics kinematic HUD on futuristic Holo studio background' },
                 ] as const
               ).map(({ mode, label, title }) => (
                 <button
@@ -751,7 +755,14 @@ export const Viewport = () => {
                       onEnded={video.onEnded}
                       onReady={video.setVideoEl}
                       getKeypoints={poseEnabled && poseStatus === 'ready' ? getKeypoints : undefined}
-                      onKeypoints={poseEnabled && poseStatus === 'ready' ? (kp) => { poseDrawRef.current?.(kp); } : undefined}
+                      onKeypoints={
+                        poseEnabled && poseStatus === 'ready'
+                          ? (kp) => {
+                              poseDrawRef.current?.(kp);
+                              threePoseRef.current?.(kp);
+                            }
+                          : undefined
+                      }
                     />
                   </div>
                 </>
@@ -766,6 +777,30 @@ export const Viewport = () => {
               const overlayFrame = showsVideo
                 ? renderedFrame
                 : video.currentFrame;
+
+              if (viewMode === '3d') {
+                return (
+                  <Suspense
+                    fallback={
+                      <div className="absolute inset-0 flex items-center justify-center bg-zinc-950 text-xs font-mono text-zinc-400">
+                        Loading 3D studio…
+                      </div>
+                    }
+                  >
+                    <ThreePoseViewport
+                      keypoints={getKeypoints(overlayFrame)}
+                      sprintDirection={sprintDirection}
+                      flipH={flipH}
+                      currentFrame={overlayFrame}
+                      groundContacts={sprint.mergedContacts}
+                      comTrail={comTrail}
+                      updatePoseRef={threePoseRef}
+                      cameraCommandRef={threeCamRef}
+                    />
+                  </Suspense>
+                );
+              }
+
               return (
               <PoseOverlay
                 keypoints={getKeypoints(overlayFrame)}
@@ -786,8 +821,6 @@ export const Viewport = () => {
                 transform={zoomTransform}
                 currentFrame={overlayFrame}
                 comTrail={comTrail}
-                camera3D={camera3D}
-                onCamera3DChange={setCamera3D}
                 onAddContact={sprint.addContact}
                 onMoveContact={sprint.moveContact}
                 onDeleteContact={sprint.deleteContact}
@@ -824,9 +857,9 @@ export const Viewport = () => {
               );
             })()}
 
-            {/* Floating 3D Camera Presets Bar (3D mode only) */}
+            {/* Floating 3D Camera Presets & Zoom Bar (3D mode only) */}
             {poseEnabled && poseStatus === 'ready' && viewMode === '3d' && (
-              <div className="absolute top-3 left-3 flex items-center gap-1.5 px-2 py-1 bg-zinc-950/80 border border-zinc-700/80 rounded-sm backdrop-blur-sm select-none">
+              <div className="absolute top-3 left-3 flex items-center gap-1.5 px-2 py-1 bg-zinc-950/85 border border-zinc-700/80 rounded-sm backdrop-blur-sm select-none">
                 <span className="text-[9px] font-mono uppercase tracking-widest text-sky-400 mr-1">
                   3D Cam
                 </span>
@@ -841,14 +874,39 @@ export const Viewport = () => {
                   <button
                     key={key}
                     type="button"
-                    onClick={() => setCamera3D(CAMERA_PRESETS[key])}
+                    onClick={() => threeCamRef.current?.setPreset(key)}
                     className="px-1.5 py-0.5 text-[9px] font-mono uppercase tracking-wider rounded-sm border border-zinc-700 text-zinc-300 hover:border-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
                   >
                     {lbl}
                   </button>
                 ))}
-                <span className="text-[9px] font-mono text-zinc-500 ml-1 hidden sm:inline">
-                  · Drag to orbit · Scroll to zoom
+                <div className="h-3 w-px bg-zinc-700 mx-0.5" />
+                <button
+                  type="button"
+                  title="Zoom out 3D camera"
+                  onClick={() => threeCamRef.current?.zoomBy(1.22)}
+                  className="px-1.5 py-0.5 text-[10px] font-mono rounded-sm border border-zinc-700 text-zinc-300 hover:border-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  title="Zoom in 3D camera"
+                  onClick={() => threeCamRef.current?.zoomBy(0.82)}
+                  className="px-1.5 py-0.5 text-[10px] font-mono rounded-sm border border-zinc-700 text-zinc-300 hover:border-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  title="Reset 3D camera"
+                  onClick={() => threeCamRef.current?.reset()}
+                  className="px-1.5 py-0.5 text-[9px] font-mono uppercase tracking-wider rounded-sm border border-zinc-700 text-zinc-400 hover:border-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
+                >
+                  Reset
+                </button>
+                <span className="text-[9px] font-mono text-zinc-500 ml-1 hidden md:inline">
+                  · Drag: orbit · Scroll: zoom · Right-drag: pan
                 </span>
               </div>
             )}
