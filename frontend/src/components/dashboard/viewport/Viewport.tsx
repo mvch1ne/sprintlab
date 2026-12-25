@@ -7,7 +7,8 @@ import { CalibrationOverlay } from './CalibrationAndMeasurements/CalibrationOver
 import { MeasurementOverlay } from './CalibrationAndMeasurements/MeasurementOverlay';
 import { MeasurementPanel } from './CalibrationAndMeasurements/MeasurementPanel';
 import { PoseOverlay } from './PoseEngine/PoseOverlay';
-import type { ViewMode, SprintMarker } from './PoseEngine/PoseOverlay';
+import type { ViewMode, SprintMarker, ComTrailPoint } from './PoseEngine/PoseOverlay';
+import { CAMERA_PRESETS, type Camera3D, type CameraPresetKey } from '@/lib/pose3d';
 import { PosePanel } from './PoseEngine/PosePanel';
 import { usePoseLandmarker } from './PoseEngine/usePoseLandmarker';
 import type { Keypoint } from './PoseEngine/usePoseLandmarker';
@@ -51,6 +52,7 @@ export const Viewport = () => {
   const [poseEnabled, setPoseEnabled] = useState(false);
   const [showPosePanel, setShowPosePanel] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('video');
+  const [camera3D, setCamera3D] = useState<Camera3D>(CAMERA_PRESETS.chase);
   const [skeletonHidden, setSkeletonHidden] = useState(false);
   const [flipH, setFlipH] = useState(false);
   const [startFrame, setStartFrame] = useState<number | null>(null);
@@ -181,7 +183,8 @@ export const Viewport = () => {
     meas.measuringDistance ||
     meas.measuringAngle ||
     trimCrop.drawingCrop ||
-    sprint.annotateMode !== 'off';
+    sprint.annotateMode !== 'off' ||
+    viewMode === '3d';
 
   const {
     mainRef: zoomMainRef,
@@ -231,6 +234,17 @@ export const Viewport = () => {
   useEffect(() => { ctxSetShowCoMEvents(com.showCoMEvents); }, [com.showCoMEvents, ctxSetShowCoMEvents]);
   useEffect(() => { ctxSetSprintStart(sprintStart); }, [sprintStart, ctxSetSprintStart]);
   useEffect(() => { ctxSetSprintFinish(sprintFinish); }, [sprintFinish, ctxSetSprintFinish]);
+
+  // Compact CoM + speed trail for Analytics / Holo / 3D motion ribbons
+  const comTrail = useMemo<ComTrailPoint[] | undefined>(() => {
+    const m = sprint.metricsWithMerged;
+    if (!m) return undefined;
+    return m.com.map((pt, i) => ({
+      x: pt.x,
+      y: pt.y,
+      speed: m.comSeries.speed[i],
+    }));
+  }, [sprint.metricsWithMerged]);
 
   // Auto-detect first significant movement from CoM data
   const proposedSprintStartFrame = useMemo(() => {
@@ -582,9 +596,18 @@ export const Viewport = () => {
           <div className="flex items-center px-3 h-5 gap-2">
             {/* View mode */}
             <div className="flex items-center border border-zinc-300 dark:border-zinc-700 rounded-sm overflow-hidden">
-              {(['video', 'skeleton', 'body', 'neon', 'grad', 'analytics', 'bio'] as const).map((mode) => (
+              {(
+                [
+                  { mode: 'video', label: 'Video', title: 'High-contrast broadcast skeleton over video' },
+                  { mode: '3d', label: '3D', title: 'Interactive orbitable 3D mannequin & virtual track' },
+                  { mode: 'mannequin', label: 'Mannequin', title: 'Sculpted 2.5D volumetric figure over dimmed video' },
+                  { mode: 'analytics', label: 'Analytics', title: 'Broadcast telemetry HUD: live joint angle protractors & CoM ribbon' },
+                  { mode: 'holo', label: 'Holo', title: 'Futuristic glowing blueprint studio view' },
+                ] as const
+              ).map(({ mode, label, title }) => (
                 <button
                   key={mode}
+                  title={title}
                   onClick={() => setViewMode(mode)}
                   className={`flex items-center gap-1 px-1.5 h-4.5 text-[9px] uppercase tracking-widest transition-colors cursor-pointer border-r border-zinc-300 dark:border-zinc-700 last:border-r-0
                     ${viewMode === mode
@@ -593,10 +616,10 @@ export const Viewport = () => {
                     }`}
                 >
                   {mode === 'video' ? <Layers className="w-2 h-2" />
-                    : mode === 'neon' ? <Zap className="w-2 h-2" />
-                    : mode === 'analytics' || mode === 'bio' ? <Activity className="w-2 h-2" />
+                    : mode === 'holo' ? <Zap className="w-2 h-2" />
+                    : mode === 'analytics' ? <Activity className="w-2 h-2" />
                     : <Box className="w-2 h-2" />}
-                  <span>{mode}</span>
+                  <span>{label}</span>
                 </button>
               ))}
             </div>
@@ -696,40 +719,53 @@ export const Viewport = () => {
       >
         {video.videoMeta ? (
           <>
-            {viewMode !== 'video' && viewMode !== 'analytics' && (
-              <div className="absolute inset-0 bg-zinc-950" />
-            )}
-            <div
-              className="absolute inset-0"
-              style={{
-                transform: `translate(${zoomTransform.x}px, ${zoomTransform.y}px) scale(${zoomTransform.scale})${flipH ? ' scaleX(-1)' : ''}`,
-                transformOrigin: 'center center',
-                willChange: 'transform',
-              }}
-            >
-              <VideoLayer
-                src={video.videoMeta.src}
-                fps={fps}
-                totalFrames={totalFrames}
-                currentFrame={video.currentFrame}
-                playbackRate={video.playbackRate}
-                isPlaying={video.isPlaying}
-                skeletonOnly={viewMode !== 'video' && viewMode !== 'analytics'}
-                frameBuffer={frameBuffer}
-                onFrameChange={video.setCurrentFrame}
-                onRenderedFrame={setRenderedFrame}
-                onEnded={video.onEnded}
-                onReady={video.setVideoEl}
-                getKeypoints={poseEnabled && poseStatus === 'ready' ? getKeypoints : undefined}
-                onKeypoints={poseEnabled && poseStatus === 'ready' ? (kp) => { poseDrawRef.current?.(kp); } : undefined}
-              />
-            </div>
+            {(() => {
+              const showsVideo =
+                viewMode === 'video' ||
+                viewMode === 'mannequin' ||
+                viewMode === 'analytics';
+              return (
+                <>
+                  {!showsVideo && (
+                    <div className="absolute inset-0 bg-zinc-950" />
+                  )}
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      transform: `translate(${zoomTransform.x}px, ${zoomTransform.y}px) scale(${zoomTransform.scale})${flipH ? ' scaleX(-1)' : ''}`,
+                      transformOrigin: 'center center',
+                      willChange: 'transform',
+                    }}
+                  >
+                    <VideoLayer
+                      src={video.videoMeta.src}
+                      fps={fps}
+                      totalFrames={totalFrames}
+                      currentFrame={video.currentFrame}
+                      playbackRate={video.playbackRate}
+                      isPlaying={video.isPlaying}
+                      skeletonOnly={!showsVideo}
+                      frameBuffer={frameBuffer}
+                      onFrameChange={video.setCurrentFrame}
+                      onRenderedFrame={setRenderedFrame}
+                      onEnded={video.onEnded}
+                      onReady={video.setVideoEl}
+                      getKeypoints={poseEnabled && poseStatus === 'ready' ? getKeypoints : undefined}
+                      onKeypoints={poseEnabled && poseStatus === 'ready' ? (kp) => { poseDrawRef.current?.(kp); } : undefined}
+                    />
+                  </div>
+                </>
+              );
+            })()}
 
             {poseEnabled && poseStatus === 'ready' && (() => {
-              const overlayFrame =
-                viewMode === 'video' || viewMode === 'analytics'
-                  ? renderedFrame
-                  : video.currentFrame;
+              const showsVideo =
+                viewMode === 'video' ||
+                viewMode === 'mannequin' ||
+                viewMode === 'analytics';
+              const overlayFrame = showsVideo
+                ? renderedFrame
+                : video.currentFrame;
               return (
               <PoseOverlay
                 keypoints={getKeypoints(overlayFrame)}
@@ -745,9 +781,13 @@ export const Viewport = () => {
                 drawRef={poseDrawRef}
                 groundContacts={sprint.mergedContacts}
                 annotateMode={sprint.annotateMode}
+                sprintDirection={sprintDirection}
                 flipH={flipH}
                 transform={zoomTransform}
                 currentFrame={overlayFrame}
+                comTrail={comTrail}
+                camera3D={camera3D}
+                onCamera3DChange={setCamera3D}
                 onAddContact={sprint.addContact}
                 onMoveContact={sprint.moveContact}
                 onDeleteContact={sprint.deleteContact}
@@ -783,6 +823,35 @@ export const Viewport = () => {
               />
               );
             })()}
+
+            {/* Floating 3D Camera Presets Bar (3D mode only) */}
+            {poseEnabled && poseStatus === 'ready' && viewMode === '3d' && (
+              <div className="absolute top-3 left-3 flex items-center gap-1.5 px-2 py-1 bg-zinc-950/80 border border-zinc-700/80 rounded-sm backdrop-blur-sm select-none">
+                <span className="text-[9px] font-mono uppercase tracking-widest text-sky-400 mr-1">
+                  3D Cam
+                </span>
+                {(
+                  [
+                    ['side', 'Side'],
+                    ['chase', '3/4 Chase'],
+                    ['front', 'Front 45°'],
+                    ['top', 'Overhead'],
+                  ] as const satisfies ReadonlyArray<readonly [CameraPresetKey, string]>
+                ).map(([key, lbl]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setCamera3D(CAMERA_PRESETS[key])}
+                    className="px-1.5 py-0.5 text-[9px] font-mono uppercase tracking-wider rounded-sm border border-zinc-700 text-zinc-300 hover:border-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
+                  >
+                    {lbl}
+                  </button>
+                ))}
+                <span className="text-[9px] font-mono text-zinc-500 ml-1 hidden sm:inline">
+                  · Drag to orbit · Scroll to zoom
+                </span>
+              </div>
+            )}
 
             {video.videoProbing && exportStatus === 'idle' && (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">

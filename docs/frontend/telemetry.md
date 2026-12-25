@@ -59,7 +59,7 @@ The Steps tab displays:
 
 ### Static start
 
-The user marks the first-movement frame (via the Flag button) and places a Start line marker. Optional **Reaction time** (`RT`, configurable in ms) is added to elapsed time from confirmed first movement: $t(f) = (f - f_{\text{start}}) / f_s + \text{RT}$.
+The user marks the first-movement frame (via the Flag button) and places a Start line marker. Optional **Reaction time** (`RT`, configurable in ms, with an inline `MetricHelp` tooltip) adds standard race reaction latency to Recorded Event split timestamps: $t(f) = (f - f_{\text{start}}) / f_s + \text{RT}$. Instantaneous velocity, acceleration, and the Samozino/Morin Force-Velocity fit are anchored at confirmed first movement (filtering out pre-start contacts) and are intentionally unaffected by RT.
 
 ### Flying start
 

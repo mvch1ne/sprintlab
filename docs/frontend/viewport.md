@@ -38,17 +38,15 @@ The control panel is a thin layout component that composes sub-components from `
 
 ## View Modes
 
-The toolbar exposes seven view modes that control how the pose is rendered:
+The toolbar exposes five curated broadcast and 3D visualization modes (all sharing Telemetry's unified **Left = Emerald `#4ade80`**, **Right = Warm Orange `#fb923c`**, **Core = Sky `#38bdf8`** color language):
 
 | Mode | Label | Background | Style |
 | --- | --- | --- | --- |
-| `video` | VIDEO | Video | Skeleton line + dot overlay over the video |
-| `skeleton` | SKELETON | Dark | Region-coloured bone lines and joint dots |
-| `body` | BODY | Dark | Filled ellipses per segment — blue body, green left, cyan right |
-| `neon` | NEON | Dark | Two-pass `ctx.shadowBlur` glow — cyan body, lime left, magenta right |
-| `grad` | GRAD | Dark | Perpendicular `createLinearGradient` per segment for a cylindrical 3D sheen |
-| `analytics` | ANALYTICS | **Video** | Thick coloured lines over the video — blue left, red right, white torso |
-| `bio` | BIO | Dark | Bold filled ellipses (1.15× scale, 2.5 px stroke) — amber left, sky right, near-white body |
+| `video` | VIDEO | Video | High-contrast broadcast skeleton with dark contrast halo, ring-and-core joints, and live stance foot-strike pulse rings |
+| `3d` | 3D | Studio 3D | Interactive orbitable 3D-lifted anatomical mannequin (`pose3d.ts`) with drag-to-orbit, scroll-to-zoom, 4 camera presets (`Side`, `3/4 Chase`, `Front 45°`, `Overhead`), scrolling virtual track floor, cast shadow, 3D foot-strike ripples, and CoM ribbon |
+| `mannequin` | MANNEQUIN | Dimmed Video | Sculpted 2.5D volumetric figure with automatic near/far depth sorting, Phong-shaded tapered limb capsules, 3D joint spheres, foot wedges, and ground shadow |
+| `analytics` | ANALYTICS | Video | Broadcast kinematic HUD: live on-body joint angle protractors (knees & torso inclination), CoM vertical plumb line, and velocity-colored CoM motion trail |
+| `holo` | HOLO | Studio Dark | Futuristic blueprint studio with perspective floor grid, dual-pass glowing volumetric capsules, energy core filaments, and neon contact ripples |
 
 ## Zoom, Pan & Unified Coordinates
 

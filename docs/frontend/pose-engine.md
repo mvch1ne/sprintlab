@@ -69,65 +69,26 @@ Renders on a canvas element sized to the video. On each frame change it clears t
 
 `PoseOverlay` renders **outside** the CSS zoom/pan/flip transform wrapper and maps inference-frame pixels to screen canvas pixels via `videoNormToScreen` in `frontend/src/lib/viewportCoords.ts` (matching `object-fit: contain` + pan + zoom + `flipH`). Its backing store (`canvas.width` / `canvas.height`) is only resized when dimensions change to avoid GPU surface reallocation during playback.
 
-### Rendering modes
+### Rendering Architecture & Modes (`poseRenderers.ts` + `pose3d.ts`)
 
-#### `skeleton` (default line mode)
-Iterates `CONNECTIONS` pairs. If both endpoints have `score ≥ SCORE_THRESHOLD (0.43)`, draws a coloured line. Dot radius is 4 px.
+All five visualization modes scale limb and joint proportions dynamically from the athlete's on-screen torso length (`computeBodyUnit`), so overlays stay crisp and proportional across resolutions and 1×–8× zoom. Colors match the Telemetry panel throughout (**Left = Emerald `#4ade80`**, **Right = Warm Orange `#fb923c`**, **Core = Sky `#38bdf8`**, **CoM = Violet `#a78bfa`**):
 
-#### `body`
-Draws filled ellipses per anatomical segment using `ctx.ellipse`. Each ellipse is centred on the segment midpoint, rotated to the segment angle, with half-length `segLen/2 + hw×0.35` and half-width `hw`. Stroke: `rgba(0,0,0,0.75)`, 1.5 px.
+#### `video` (Pro Broadcast Skeleton)
+Draws a dark contrast halo beneath bilateral color strokes (`CONNECTIONS`), precision ring-and-core joint nodes, and a glowing ground-strike ring whenever a foot is in an active stance window.
 
-| Region | Colour |
-|---|---|
-| Body / arms | `#3b82f6` (blue) |
-| Left leg | `#10b981` (green) |
-| Right leg | `#06b6d4` (cyan) |
+#### `3d` (Interactive 3D Anatomical Mannequin & Virtual Track)
+Uses `frontend/src/lib/pose3d.ts` (`liftPoseTo3D`, `project3D`, `depthSort`) to lift 2D side-view keypoints into a torso-normalized 3D coordinate frame with anatomical lateral Z separation and dynamic pelvic/shoulder counter-rotation twist. Renders a Z-sorted 3D Phong-shaded mannequin (tapered capsules, 3D ribcage/pelvis quad, metallic ball joints, foot wedges, spherical head) over a scrolling 3D virtual track grid with cast shadows, 3D foot-strike ripple rings, and a luminous CoM ribbon. Drag anywhere on the canvas to orbit (`yaw`/`pitch`), scroll to zoom, or click the floating **3D Cam** presets (`Side`, `3/4 Chase`, `Front 45°`, `Overhead`).
 
-Depth order: right limbs → torso → left limbs (left is visually in front).
+#### `mannequin` (2.5D Volumetric Overlay)
+Draws a sculpted 2.5D volumetric figure over a subtly dimmed (`44%`) video scrim, automatically depth-sorting far-side limbs behind the torso and near-side limbs in front based on `sprintDirection` and `flipH`, with perpendicular 3D cylindrical Phong gradients and cast ground shadows.
 
-#### `neon`
-Same segment geometry as `body`. Each segment is drawn twice:
-1. **Outer pass** — `ctx.shadowBlur = 22`, fills the ellipse at 73% opacity
-2. **Inner pass** — `ctx.shadowBlur = 8`, fills a smaller concentric ellipse (60% × 40% of outer) at `#ffffffaa` for a bright core
+#### `analytics` (Broadcast Kinematic HUD)
+Overlays the bilateral vector skeleton on full-brightness video alongside live on-body joint angle protractors (near/far knee interior angles and torso inclination from horizontal), a vertical CoM plumb line to the track floor, and a velocity-colored CoM motion ribbon (`sky → emerald → gold → orange`).
 
-| Region | Colour |
-|---|---|
-| Body / arms | `#00e5ff` (electric cyan) |
-| Left leg | `#b2ff00` (electric lime) |
-| Right leg | `#ff00e5` (magenta) |
+#### `holo` (Cyber Blueprint Studio)
+Renders a deep radial studio backdrop with a perspective floor grid, dual-pass glowing volumetric capsules with bright inner energy filaments, glowing CoM motion trail, and neon foot-strike ripples.
 
-#### `grad` (gradient cylinders)
-After translating to the segment midpoint and rotating to align the segment along the x-axis, a `createLinearGradient(0, -hw, 0, hw)` is created in local space. This makes the gradient **perpendicular to the segment**, producing a cylindrical sheen:
-
-```
-stop 0.00 → base color at 33% opacity  (dark edge)
-stop 0.30 → full base color
-stop 0.48 → highlight color            (bright centre)
-stop 0.52 → highlight color
-stop 0.70 → full base color
-stop 1.00 → base color at 33% opacity  (dark edge)
-```
-
-| Region | Base | Highlight |
-|---|---|---|
-| Body / arms | `#3b82f6` | `#93c5fd` |
-| Left leg | `#10b981` | `#6ee7b7` |
-| Right leg | `#06b6d4` | `#67e8f9` |
-
-#### `analytics`
-Uses the `CONNECTIONS` array (same as `skeleton`) but drawn over the video with thicker strokes (2.5 px) and left/right colour coding. No dark background — `skeletonOnly` stays `false` on `VideoLayer`.
-
-| Side | Line & dot colour |
-|---|---|
-| Left | `#3b82f6` (blue) |
-| Right | `#ef4444` (red) |
-| Centre / torso | `rgba(255,255,255,0.85)` (white) |
-
-#### `bio` (biomechanics)
-Same as `body` but all half-widths scaled by **1.15×**, stroke width 2.5 px at `rgba(0,0,0,0.85)` for bold black outlines.
-
-| Region | Colour |
-|---|---|
-| Body / arms | `#f1f5f9` (near-white) |
-| Left leg | `#f59e0b` (amber) |
-| Right leg | `#38bdf8` (sky blue) |
+### Shared Sprint & Annotation Overlays
+- **Step Brackets & Contact Nodes:** Forward-attributed step brackets (`a.stepLength` between consecutive alternating contacts `a → b`), rounded frosted-glass pill labels, active-stance pulsing rings, and detailed hover tooltips (`GCT`, `Flight · Step T`, `Swing · Stride T`, `Step L · Freq`).
+- **START / FINISH Laser Gates:** Soft vertical gradient glow beams with rounded header pills and frame tags.
+- **CoM Reticle:** Glowing violet crosshair with diamond core and rounded pill badge.

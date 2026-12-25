@@ -9,6 +9,7 @@ import {
   type PolyCalibrationData,
   type PolyCalibrationMarker,
 } from '../../sprintMath';
+import { drawRoundedPill } from '../PoseEngine/poseRenderers';
 
 export interface CalibrationData {
   pixelsPerMeter: number;
@@ -101,8 +102,13 @@ export const CalibrationOverlay = ({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d')!;
-    const w = (canvas.width = canvas.offsetWidth);
-    const h = (canvas.height = canvas.offsetHeight);
+    const w = canvas.offsetWidth;
+    const h = canvas.offsetHeight;
+    if (!w || !h) return;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     ctx.clearRect(0, 0, w, h);
 
     const drawPoint = (
@@ -111,19 +117,31 @@ export const CalibrationOverlay = ({
       label?: string,
     ) => {
       const { x, y } = normToCanvas(pt, w, h);
+      ctx.save();
       ctx.beginPath();
-      ctx.arc(x, y, 5, 0, Math.PI * 2);
-      ctx.fillStyle = color;
-      ctx.fill();
-      ctx.strokeStyle = 'white';
+      ctx.arc(x, y, 8, 0, Math.PI * 2);
+      ctx.strokeStyle = color + '66';
       ctx.lineWidth = 1.5;
       ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
       if (label) {
-        ctx.font = 'bold 9px "DM Mono", monospace';
-        ctx.fillStyle = color;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(label, x, y - 7);
+        drawRoundedPill(
+          ctx,
+          x,
+          y - 16,
+          label,
+          color + 'aa',
+          color,
+          'rgba(9,9,11,0.86)',
+          '600 9px "DM Mono", monospace',
+        );
       }
     };
 
@@ -134,14 +152,22 @@ export const CalibrationOverlay = ({
     ) => {
       const pa = normToCanvas(a, w, h);
       const pb = normToCanvas(b, w, h);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pa.x, pa.y);
+      ctx.lineTo(pb.x, pb.y);
+      ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
       ctx.beginPath();
       ctx.moveTo(pa.x, pa.y);
       ctx.lineTo(pb.x, pb.y);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([5, 3]);
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([6, 4]);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.restore();
     };
 
     if (!active) {

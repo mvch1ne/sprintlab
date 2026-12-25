@@ -70,6 +70,7 @@ export function CoMTab({
       const curr = contacts[i];
       const next = contacts[i + 1];
       if (
+        (confirmedSprintStart !== null && curr.liftFrame <= confirmedSprintStart) ||
         next.missedContralateral ||
         curr.stepTime == null ||
         curr.stepTime <= 0 ||
@@ -87,7 +88,16 @@ export function CoMTab({
       });
     }
     return computeForceVelocityProfile(steps, massKg, heightM);
-  }, [sprintMode, showFV, contacts, comSeries.speed, n, massKg, heightM]);
+  }, [
+    sprintMode,
+    showFV,
+    contacts,
+    confirmedSprintStart,
+    comSeries.speed,
+    n,
+    massKg,
+    heightM,
+  ]);
 
   // Map downsampled sparkline index back to original frame index
   const handleSparkSeek = useCallback(
@@ -395,7 +405,9 @@ export function CoMTab({
         {/* RT controls */}
         <div className="px-3 py-1.5 border-b border-zinc-100 dark:border-zinc-800/60 flex items-center gap-2 flex-wrap">
           <span className="text-xs uppercase tracking-widest text-zinc-500 shrink-0">
-            Reaction time
+            <MetricHelp metric="reactionTime" side="bottom">
+              Reaction time
+            </MetricHelp>
           </span>
           <button
             onClick={() => setReactionTimeEnabled(!reactionTimeEnabled)}
@@ -560,6 +572,9 @@ export function CoMTab({
                         · R² {fvProfile.rSquared.toFixed(2)} ({fvProfile.nSteps})
                       </span>
                     </div>
+                  </div>
+                  <div className="col-span-2 text-[9px] font-mono text-zinc-500 pt-0.5">
+                    Anchored from first movement · excludes RT
                   </div>
                 </div>
               ) : (

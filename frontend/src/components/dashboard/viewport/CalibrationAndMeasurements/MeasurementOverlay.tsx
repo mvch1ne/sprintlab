@@ -5,6 +5,7 @@ import {
   videoNormToScreen,
   type ViewportTransform,
 } from '@/lib/viewportCoords';
+import { drawRoundedPill } from '../PoseEngine/poseRenderers';
 
 export interface Measurement {
   id: string;
@@ -132,33 +133,26 @@ export const MeasurementOverlay = ({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d')!;
-    const w = (canvas.width = canvas.offsetWidth);
-    const h = (canvas.height = canvas.offsetHeight);
+    const w = canvas.offsetWidth;
+    const h = canvas.offsetHeight;
+    if (!w || !h) return;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     ctx.clearRect(0, 0, w, h);
 
     const drawLabel = (x: number, y: number, text: string, color: string) => {
-      ctx.font = '10px "DM Mono", monospace';
-      const tw = ctx.measureText(text).width;
-      const pad = { x: 5, y: 3 };
-      ctx.fillStyle = 'rgba(9,9,11,0.85)';
-      ctx.fillRect(
-        x - tw / 2 - pad.x,
-        y - 7 - pad.y,
-        tw + pad.x * 2,
-        14 + pad.y * 2,
+      drawRoundedPill(
+        ctx,
+        x,
+        y,
+        text,
+        color + 'bb',
+        color,
+        'rgba(9,9,11,0.88)',
+        '600 10px "DM Mono", monospace',
       );
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(
-        x - tw / 2 - pad.x,
-        y - 7 - pad.y,
-        tw + pad.x * 2,
-        14 + pad.y * 2,
-      );
-      ctx.fillStyle = color;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(text, x, y);
     };
 
     const drawLine = (
@@ -170,13 +164,22 @@ export const MeasurementOverlay = ({
     ) => {
       const pa = normToCanvas(a, w, h);
       const pb = normToCanvas(b, w, h);
+      ctx.save();
       ctx.globalAlpha = alpha;
+      // Dark contrast halo
+      ctx.beginPath();
+      ctx.moveTo(pa.x, pa.y);
+      ctx.lineTo(pb.x, pb.y);
+      ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+      // Main measurement stroke
       ctx.beginPath();
       ctx.moveTo(pa.x, pa.y);
       ctx.lineTo(pb.x, pb.y);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash(dashed ? [4, 3] : []);
+      ctx.lineWidth = 1.7;
+      ctx.setLineDash(dashed ? [5, 3] : []);
       ctx.stroke();
       ctx.setLineDash([]);
       // End caps
@@ -193,19 +196,26 @@ export const MeasurementOverlay = ({
         );
         ctx.stroke();
       }
-      ctx.globalAlpha = 1;
+      ctx.restore();
       return { pa, pb };
     };
 
     const drawDot = (pt: { x: number; y: number }, color: string) => {
       const { x, y } = normToCanvas(pt, w, h);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, 7, 0, Math.PI * 2);
+      ctx.strokeStyle = color + '66';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
       ctx.beginPath();
       ctx.arc(x, y, 4, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
-      ctx.strokeStyle = 'white';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
       ctx.stroke();
+      ctx.restore();
     };
 
     const drawAngleArc = (
@@ -224,19 +234,27 @@ export const MeasurementOverlay = ({
       let delta = angC - angA;
       while (delta > Math.PI) delta -= 2 * Math.PI;
       while (delta < -Math.PI) delta += 2 * Math.PI;
-      const r = 18;
+      const r = 22;
+      ctx.save();
       ctx.globalAlpha = alpha;
+      // Translucent filled angle sector
+      ctx.beginPath();
+      ctx.moveTo(pb.x, pb.y);
+      ctx.arc(pb.x, pb.y, r, angA, angC, delta < 0);
+      ctx.closePath();
+      ctx.fillStyle = color + '28';
+      ctx.fill();
+      // Crisp arc outline
       ctx.beginPath();
       ctx.arc(pb.x, pb.y, r, angA, angC, delta < 0);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([]);
+      ctx.lineWidth = 1.6;
       ctx.stroke();
-      ctx.globalAlpha = 1;
+      ctx.restore();
       // Label halfway along the interior arc
       const midAng = angA + delta / 2;
-      const lx = pb.x + Math.cos(midAng) * (r + 14);
-      const ly = pb.y + Math.sin(midAng) * (r + 14);
+      const lx = pb.x + Math.cos(midAng) * (r + 18);
+      const ly = pb.y + Math.sin(midAng) * (r + 18);
       drawLabel(lx, ly, `${deg.toFixed(1)}°`, color);
     };
 
