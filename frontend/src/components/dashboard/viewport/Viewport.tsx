@@ -57,6 +57,7 @@ export const Viewport = () => {
   const [sprintFinish, setSprintFinish] = useState<SprintMarker | null>(null);
   const [pendingDirection, setPendingDirection] = useState<'ltr' | 'rtl' | null>(null);
   const [landmarkVisibility, setLandmarkVisibility] = useState<Record<number, boolean>>(buildDefaultVisibility);
+  const [renderedFrame, setRenderedFrame] = useState(0);
   const poseDrawRef = useRef<((kp: Keypoint[]) => void) | null>(null);
 
   const {
@@ -176,6 +177,7 @@ export const Viewport = () => {
   useEffect(() => {
     resetAllRef.current = (meta: VideoMeta) => {
       setStartFrame(null);
+      setRenderedFrame(0);
       cal.reset();
       meas.reset();
       setPoseEnabled(false);
@@ -690,6 +692,7 @@ export const Viewport = () => {
                 isPlaying={video.isPlaying}
                 skeletonOnly={viewMode !== 'video' && viewMode !== 'analytics'}
                 onFrameChange={video.setCurrentFrame}
+                onRenderedFrame={setRenderedFrame}
                 onEnded={video.onEnded}
                 onReady={video.setVideoEl}
                 getKeypoints={poseEnabled && poseStatus === 'ready' ? getKeypoints : undefined}
@@ -697,9 +700,14 @@ export const Viewport = () => {
               />
             </div>
 
-            {poseEnabled && poseStatus === 'ready' && (
+            {poseEnabled && poseStatus === 'ready' && (() => {
+              const overlayFrame =
+                viewMode === 'video' || viewMode === 'analytics'
+                  ? renderedFrame
+                  : video.currentFrame;
+              return (
               <PoseOverlay
-                keypoints={getKeypoints(video.currentFrame)}
+                keypoints={getKeypoints(overlayFrame)}
                 frameWidth={poseFrameW}
                 frameHeight={poseFrameH}
                 videoNatWidth={video.videoMeta.width}
@@ -714,7 +722,7 @@ export const Viewport = () => {
                 annotateMode={sprint.annotateMode}
                 flipH={flipH}
                 transform={zoomTransform}
-                currentFrame={video.currentFrame}
+                currentFrame={overlayFrame}
                 onAddContact={sprint.addContact}
                 onMoveContact={sprint.moveContact}
                 onDeleteContact={sprint.deleteContact}
@@ -748,7 +756,8 @@ export const Viewport = () => {
                 comEvents={com.comEvents}
                 showCoMEvents={com.showCoMEvents}
               />
-            )}
+              );
+            })()}
 
             {video.videoProbing && exportStatus === 'idle' && (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
@@ -922,6 +931,7 @@ export const Viewport = () => {
                           totalFrames: Math.floor(safeDur * fps), duration: safeDur,
                         });
                         setStartFrame(null);
+                        setRenderedFrame(0);
                         ctxSetConfirmedSprintStart(null);
                         cal.reset();
                         meas.reset();

@@ -10,10 +10,11 @@ interface VideoLayerProps {
   isPlaying: boolean;
   skeletonOnly: boolean;
   onFrameChange: (frame: number) => void;
+  onRenderedFrame?: (frame: number) => void;
   onEnded: () => void;
   onReady: (videoEl: HTMLVideoElement) => void;
-  // Optional: if provided, called each rAF tick with the current frame's
-  // keypoints so PoseOverlay can redraw without going through React state.
+  // Optional: if provided, called each rAF / seeked tick with the exact
+  // rendered frame's keypoints so PoseOverlay stays locked to the video frame.
   getKeypoints?: (frame: number) => Keypoint[];
   onKeypoints?: (kp: Keypoint[]) => void;
 }
@@ -27,6 +28,7 @@ export const VideoLayer = ({
   isPlaying,
   skeletonOnly,
   onFrameChange,
+  onRenderedFrame,
   onEnded,
   onReady,
   getKeypoints,
@@ -45,6 +47,14 @@ export const VideoLayer = ({
   const skeletonOnlyRef = useRef(skeletonOnly);
   const getKeypointsRef = useRef(getKeypoints);
   const onKeypointsRef = useRef(onKeypoints);
+  const onRenderedFrameRef = useRef(onRenderedFrame);
+
+  // Seek-coalescing state: prevents rapid key-repeat / scrubbing from aborting
+  // in-flight browser decodes and keeps video + overlay strictly frame-locked.
+  const isSeekingRef = useRef(false);
+  const activeSeekFrameRef = useRef(0);
+  const pendingSeekFrameRef = useRef<number | null>(null);
+  const renderedFrameRef = useRef(0);
 
   useEffect(() => {
     fpsRef.current = fps;
@@ -67,6 +77,9 @@ export const VideoLayer = ({
   useEffect(() => {
     onKeypointsRef.current = onKeypoints;
   }, [onKeypoints]);
+  useEffect(() => {
+    onRenderedFrameRef.current = onRenderedFrame;
+  }, [onRenderedFrame]);
 
   // ── Draw video frame to canvas (skipped in skeleton-only mode) ───────────
   const draw = useCallback(() => {
@@ -81,12 +94,66 @@ export const VideoLayer = ({
     }
   }, []);
 
-  // ── Emit keypoints for current frame ─────────────────────────────────────
+  // ── Emit keypoints for a specific decoded frame ──────────────────────────
   const emitKeypoints = useCallback((frame: number) => {
     const gk = getKeypointsRef.current;
     const ok = onKeypointsRef.current;
     if (gk && ok) ok(gk(frame));
   }, []);
+
+  // ── Synchronously paint video + overlay for the exact decoded frame ──────
+  const commitFrame = useCallback(
+    (frame: number) => {
+      draw();
+      emitKeypoints(frame);
+      renderedFrameRef.current = frame;
+      onRenderedFrameRef.current?.(frame);
+    },
+    [draw, emitKeypoints],
+  );
+
+  // ── Coalesced paused seek (never cancels an in-flight decode) ────────────
+  const startSeek = useCallback(
+    (frame: number) => {
+      const video = videoRef.current;
+      const f = fpsRef.current;
+      if (!video || !f) return;
+
+      const maxFrame = Math.max(0, totalFramesRef.current - 1);
+      const clamped = Math.max(0, Math.min(frame, maxFrame));
+
+      if (video.readyState < 1 || isSeekingRef.current) {
+        pendingSeekFrameRef.current = clamped;
+        return;
+      }
+
+      const rawTarget = (clamped + 0.5) / f;
+      const target =
+        Number.isFinite(video.duration) && video.duration > 0
+          ? Math.min(rawTarget, Math.max(0, video.duration - 1e-3))
+          : rawTarget;
+
+      if (Math.abs(video.currentTime - target) <= 1e-4) {
+        activeSeekFrameRef.current = clamped;
+        commitFrame(clamped);
+        return;
+      }
+
+      isSeekingRef.current = true;
+      activeSeekFrameRef.current = clamped;
+      pendingSeekFrameRef.current = null;
+      video.currentTime = target;
+
+      // Deadlock guard: if the browser clamped / resolved synchronously and
+      // did not enter a seeking state, commit immediately instead of waiting
+      // for a `seeked` event that will never fire.
+      if (!video.seeking) {
+        isSeekingRef.current = false;
+        commitFrame(clamped);
+      }
+    },
+    [commitFrame],
+  );
 
   // ── Load new src ──────────────────────────────────────────────────────────
   useEffect(() => {
@@ -97,6 +164,11 @@ export const VideoLayer = ({
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
+
+    isSeekingRef.current = false;
+    pendingSeekFrameRef.current = null;
+    activeSeekFrameRef.current = 0;
+    renderedFrameRef.current = 0;
 
     video.pause();
     video.src = src;
@@ -112,12 +184,33 @@ export const VideoLayer = ({
         ctxRef.current = canvas.getContext('2d');
       }
       onReady(video);
-      video.currentTime = 0;
+      const initial = pendingSeekFrameRef.current ?? 0;
+      pendingSeekFrameRef.current = null;
+      startSeek(initial);
     };
 
     const onSeeked = () => {
-      draw();
-      emitKeypoints(currentFrameRef.current);
+      isSeekingRef.current = false;
+      const maxFrame = Math.max(0, totalFramesRef.current - 1);
+      const decodedFrame = isPlayingRef.current
+        ? Math.max(
+            0,
+            Math.min(
+              Math.floor(video.currentTime * fpsRef.current + 1e-4),
+              maxFrame,
+            ),
+          )
+        : activeSeekFrameRef.current;
+
+      commitFrame(decodedFrame);
+
+      const next = pendingSeekFrameRef.current;
+      if (!isPlayingRef.current && next !== null) {
+        pendingSeekFrameRef.current = null;
+        if (next !== decodedFrame) {
+          startSeek(next);
+        }
+      }
     };
 
     video.addEventListener('loadedmetadata', onMeta, { once: true });
@@ -148,13 +241,8 @@ export const VideoLayer = ({
   // ── Seek on scrub/step (paused only) ─────────────────────────────────────
   useEffect(() => {
     if (isPlaying) return;
-    const video = videoRef.current;
-    if (!video || !fps) return;
-    const target = (currentFrame + 0.5) / fps;
-    if (Math.abs(video.currentTime - target) > 0.5 / fps) {
-      video.currentTime = target;
-    }
-  }, [currentFrame, isPlaying, fps]);
+    startSeek(currentFrame);
+  }, [currentFrame, isPlaying, fps, startSeek]);
 
   // ── Playback loop ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -166,6 +254,9 @@ export const VideoLayer = ({
       rafRef.current = null;
     }
 
+    isSeekingRef.current = false;
+    pendingSeekFrameRef.current = null;
+
     if (!isPlaying) {
       video.pause();
       return;
@@ -174,22 +265,20 @@ export const VideoLayer = ({
     const tick = () => {
       if (!isPlayingRef.current) return;
 
-      const raw = Math.round(video.currentTime * fpsRef.current);
-      const frame = Math.min(raw, totalFramesRef.current - 1);
+      const maxFrame = Math.max(0, totalFramesRef.current - 1);
+      const raw = Math.floor(video.currentTime * fpsRef.current + 1e-4);
+      const frame = Math.max(0, Math.min(raw, maxFrame));
 
       if (frame !== currentFrameRef.current) {
         currentFrameRef.current = frame;
-        draw();
-        // Emit keypoints in the same tick — no React state round-trip
-        emitKeypoints(frame);
+        commitFrame(frame);
         onFrameChange(frame);
       }
 
-      if (video.ended || frame >= totalFramesRef.current - 1) {
-        currentFrameRef.current = totalFramesRef.current - 1;
-        draw();
-        emitKeypoints(totalFramesRef.current - 1);
-        onFrameChange(totalFramesRef.current - 1);
+      if (video.ended || frame >= maxFrame) {
+        currentFrameRef.current = maxFrame;
+        commitFrame(maxFrame);
+        onFrameChange(maxFrame);
         onEnded();
         return;
       }

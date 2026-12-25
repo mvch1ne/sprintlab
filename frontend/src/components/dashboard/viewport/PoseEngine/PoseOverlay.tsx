@@ -205,8 +205,13 @@ export const PoseOverlay = ({
     return { x: norm.x * s.frameWidth, y: norm.y * s.frameHeight };
   }, []);
 
+  // Keep latest drawn keypoints in a ref so resize/visibility/hover redraws
+  // always use the exact frame currently synced with VideoLayer.
+  const currentKpRef = useRef<Keypoint[] | null>(null);
+
   // ── Core imperative draw — accepts keypoints directly ────────────────────
   const drawKp = useCallback((kp: Keypoint[]) => {
+    currentKpRef.current = kp;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d')!;
@@ -847,16 +852,14 @@ export const PoseOverlay = ({
     };
   }, [drawRef, drawKp]);
 
-  // Keep latest keypoints in a ref so resize/visibility redraws always have them
-  const currentKpRef = useRef<Keypoint[]>(keypoints);
   useEffect(() => {
-    currentKpRef.current = keypoints;
+    if (currentKpRef.current === keypoints) return;
     drawKp(keypoints);
   }, [keypoints, drawKp]);
 
   // Redraw when any display-affecting prop changes
   useEffect(() => {
-    drawKp(currentKpRef.current);
+    if (currentKpRef.current) drawKp(currentKpRef.current);
   }, [
     visibilityMap,
     showLabels,
@@ -876,7 +879,9 @@ export const PoseOverlay = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ro = new ResizeObserver(() => drawKp(currentKpRef.current));
+    const ro = new ResizeObserver(() => {
+      if (currentKpRef.current) drawKp(currentKpRef.current);
+    });
     ro.observe(canvas);
     return () => ro.disconnect();
   }, [drawKp]);
@@ -895,7 +900,7 @@ export const PoseOverlay = ({
         site: canvasToInf(mx - offsetX, my - offsetY, rect.width, rect.height),
       };
     }
-    drawKp(currentKpRef.current);
+    if (currentKpRef.current) drawKp(currentKpRef.current);
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -982,7 +987,7 @@ export const PoseOverlay = ({
       st.onMoveContact?.(id, site);
       draggingRef.current = null;
       tempDragRef.current = null;
-      drawKp(currentKpRef.current);
+      if (currentKpRef.current) drawKp(currentKpRef.current);
       return;
     }
 
@@ -1017,7 +1022,7 @@ export const PoseOverlay = ({
       tempDragRef.current = null;
     }
     pendingAddRef.current = null;
-    drawKp(currentKpRef.current);
+    if (currentKpRef.current) drawKp(currentKpRef.current);
   };
 
   return (
