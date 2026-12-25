@@ -1,6 +1,6 @@
 import { useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Download, Play, BookOpen } from 'lucide-react';
+import { X, Download, Play, BookOpen, Camera } from 'lucide-react';
 import { BIOMECHANICS_DOC_URL } from '../dashboard/telemetry/metricCatalog';
 
 // Sample video
@@ -18,7 +18,7 @@ const STEPS = [
   {
     n: 2,
     title: 'Calibrate scale',
-    body: 'Place two calibration points a known distance apart to convert pixels to metres.',
+    body: 'Use Smart 2-Point (with auto camera-yaw correction), Athlete Height (zero cones), or Multi-Point (0.5× lens).',
   },
   {
     n: 3,
@@ -160,6 +160,34 @@ export const HelpModal = ({
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* Best way to record strip */}
+          <div className="px-3 py-2 rounded-sm bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800">
+            <div className="flex items-center gap-1.5 mb-1">
+              <Camera size={11} className="text-sky-500" />
+              <span className="text-[9px] font-mono uppercase tracking-[0.18em] text-sky-600 dark:text-sky-400">
+                Best way to record (for next time)
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400 leading-snug">
+              <div>
+                <span className="text-zinc-700 dark:text-zinc-200 font-medium">1× lens + tripod:</span>{' '}
+                60–240 fps; avoid 0.5× ultra-wide lens warp.
+              </div>
+              <div>
+                <span className="text-zinc-700 dark:text-zinc-200 font-medium">10–15 m side-on:</span>{' '}
+                Slight tilt/yaw is auto-corrected in Smart 2-Point.
+              </div>
+              <div>
+                <span className="text-zinc-700 dark:text-zinc-200 font-medium">1-cone or lines:</span>{' '}
+                Start line + 1 cone in your lane, or hurdle marks (8.50 / 9.14 m).
+              </div>
+              <div>
+                <span className="text-zinc-700 dark:text-zinc-200 font-medium">Zero-cone trick:</span>{' '}
+                Stand tall in your lane for 1 s to calibrate from height.
+              </div>
+            </div>
           </div>
         </div>
 

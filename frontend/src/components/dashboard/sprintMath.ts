@@ -1733,3 +1733,639 @@ export function validateSprintMetrics(input: {
 
   return warnings;
 }
+
+// ── Smart 2-Point Calibration, Perspective Homography & Athlete Height ───────
+
+/**
+ * Rigid anthropometric segment ratios to standing height
+ * (Drillis & Contini 1966 / de Leva 1996 / COCO glenohumeral shoulder joint).
+ */
+export const ANTHRO_RATIOS = {
+  /** Hip→Knee (0.245) + Knee→Ankle (0.246) = 0.491 × standing height. */
+  LEG_TO_HEIGHT: 0.491,
+  /** Thigh (0.245) + Shank (0.246) + Hip→Shoulder (0.280) = 0.771 × standing height. */
+  LEG_TRUNK_TO_HEIGHT: 0.771,
+} as const;
+
+export interface PerspectiveCalibration {
+  /** Track axis origin in aspect-corrected normalized coords (x * ar, y). */
+  origin: P2;
+  /** Unit vector along the running track, ALWAYS oriented left-to-right (axis.x >= 0). */
+  axis: P2;
+  /** Reference axis coordinate uRef where apparent scale ratio r(uRef) = 1. */
+  uRef: number;
+  /** Linear slope gamma in r(u) = 1 + gamma * (u - uRef) (units: 1 / norm-unit). */
+  slope: number;
+  /** Estimated relative depth/size change across the observed clip span (%). */
+  depthChangePct: number;
+  /** Goodness-of-fit R² of the linear 1/Z(u) regression (0–1). */
+  rSquared: number;
+  /** Number of pose samples used (or 2 for dual-standing height calibration). */
+  sampleCount: number;
+  /** True when gradient is statistically meaningful and safe to apply. */
+  significant: boolean;
+  /** How the perspective ramp was derived. */
+  source: 'pose-limbs' | 'dual-standing';
+}
+
+export interface PoseGroundGuide {
+  /** Line endpoints in normalized video coordinates (0–1) spanning the athlete's path. */
+  startNorm: P2;
+  endNorm: P2;
+  /** Full-frame extended endpoints (x = 0 and x = 1) in normalized coords. */
+  frameStartNorm: P2;
+  frameEndNorm: P2;
+  /** Track floor tilt angle in degrees (positive = slopes downward left→right). */
+  tiltDeg: number;
+  /** Number of foot contact candidates used. */
+  sampleCount: number;
+}
+
+export interface PoseBodyScaleSummary {
+  /** Median rigid lower-limb length (hip→knee + knee→ankle) in aspect-corrected norm units. */
+  medianLegNorm: number;
+  /** Median rigid leg+trunk length (thigh + shank + trunk) in aspect-corrected norm units, if trunk visible. */
+  medianBodyNorm: number | null;
+  /** Fitted linear perspective ramp along the track axis (if enough frames span horizontal motion). */
+  perspective: PerspectiveCalibration | null;
+  /** Number of high-confidence frames analysed. */
+  sampleCount: number;
+}
+
+export interface HeightCrossCheck {
+  /** Athlete height implied by the current calibration + pose limb scale (m). */
+  inferredHeightM: number;
+  /** User's entered true standing height (m). */
+  enteredHeightM: number;
+  /** Signed percentage difference: (inferred - entered) / entered * 100. */
+  diffPct: number;
+  /** 'good' (|diff| <= 6%), 'check' (6–12%), 'mismatch' (> 12%). */
+  status: 'good' | 'check' | 'mismatch';
+}
+
+function medianSorted(values: number[]): number {
+  if (values.length === 0) return 0;
+  const s = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? s[mid] : 0.5 * (s[mid - 1] + s[mid]);
+}
+
+function kpValid(kps: KeypointLike[] | undefined, idx: number, minScore: number): P2 | null {
+  if (!kps) return null;
+  const p = kps[idx];
+  if (!p || !isFinite(p.x) || !isFinite(p.y) || p.score < minScore) return null;
+  return { x: p.x, y: p.y };
+}
+
+/**
+ * Fit the athlete's actual running ground line from pose foot keypoints
+ * and return normalized (0–1) guide endpoints for calibration snapping.
+ */
+export function computePoseGroundGuide(
+  frames: KeypointLike[][],
+  frameWidth: number,
+  frameHeight: number,
+): PoseGroundGuide | null {
+  if (frames.length < 2 || frameWidth <= 0 || frameHeight <= 0) return null;
+
+  const lowestFoot = (kps: KeypointLike[], toe: number, sToe: number, heel: number, ank: number): P2 | null => {
+    const pts = [
+      kpValid(kps, toe, 0.35),
+      kpValid(kps, sToe, 0.35),
+      kpValid(kps, heel, 0.35),
+    ].filter((p): p is P2 => p !== null);
+    if (pts.length > 0) return pts.reduce((a, b) => (b.y > a.y ? b : a));
+    return kpValid(kps, ank, 0.35);
+  };
+
+  const lSeq = frames.map((f) => lowestFoot(f, 17, 18, 19, 15));
+  const rSeq = frames.map((f) => lowestFoot(f, 20, 21, 22, 16));
+
+  const collectLowSpeed = (seq: (P2 | null)[]): { low: P2[]; all: P2[] } => {
+    const low: P2[] = [];
+    const all: P2[] = [];
+    const speeds: number[] = [];
+    const speedPerFrame: (number | null)[] = new Array(seq.length).fill(null);
+
+    for (let i = 0; i < seq.length; i++) {
+      const cur = seq[i];
+      if (!cur) continue;
+      all.push(cur);
+      const prev = i > 0 ? seq[i - 1] : null;
+      const next = i < seq.length - 1 ? seq[i + 1] : null;
+      let sp: number | null = null;
+      if (prev && next) sp = Math.hypot(next.x - prev.x, next.y - prev.y) / 2;
+      else if (prev) sp = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+      else if (next) sp = Math.hypot(next.x - cur.x, next.y - cur.y);
+      if (sp !== null) {
+        speedPerFrame[i] = sp;
+        speeds.push(sp);
+      }
+    }
+
+    const vMed = speeds.length > 0 ? medianSorted(speeds) : 0;
+    const vThresh = Math.max(vMed * 0.65, 2.5);
+    for (let i = 0; i < seq.length; i++) {
+      const cur = seq[i];
+      if (!cur) continue;
+      const sp = speedPerFrame[i];
+      if (sp === null || sp <= vThresh) low.push(cur);
+    }
+    return { low, all };
+  };
+
+  const l = collectLowSpeed(lSeq);
+  const r = collectLowSpeed(rSeq);
+  const lowCandidates = [...l.low, ...r.low];
+  const allCandidates = [...l.all, ...r.all];
+  const candidates = lowCandidates.length >= 6 ? lowCandidates : allCandidates;
+  if (candidates.length < 3) return null;
+
+  const line = fitSlopedGroundLine(candidates);
+  if (!line) return null;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const p of allCandidates) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+  }
+  const x0 = Math.max(0, Math.min(1, minX / frameWidth));
+  const x1 = Math.max(0, Math.min(1, maxX / frameWidth));
+
+  const yAtNormX = (nx: number) => (line.a + line.b * (nx * frameWidth)) / frameHeight;
+
+  return {
+    startNorm: { x: x0, y: yAtNormX(x0) },
+    endNorm: { x: x1, y: yAtNormX(x1) },
+    frameStartNorm: { x: 0, y: yAtNormX(0) },
+    frameEndNorm: { x: 1, y: yAtNormX(1) },
+    tiltDeg: line.tiltDeg,
+    sampleCount: candidates.length,
+  };
+}
+
+/**
+ * Measure rigid lower-limb (and trunk) bone lengths across pose frames in
+ * aspect-corrected normalized units, and fit a Huber-IRLS linear perspective
+ * ramp r(u) = 1 + slope * (u - uRef) along the running axis (always axis.x >= 0).
+ */
+export function analyzePoseBodyScale(
+  frames: KeypointLike[][],
+  frameWidth: number,
+  frameHeight: number,
+  aspectRatio: number,
+  axisOverride?: { origin: P2; axis: P2 },
+): PoseBodyScaleSummary | null {
+  if (frames.length === 0 || frameWidth <= 0 || frameHeight <= 0 || aspectRatio <= 0) {
+    return null;
+  }
+
+  // Determine track axis oriented left-to-right (axis.x >= 0)
+  let origin: P2 = { x: 0, y: 0 };
+  let axis: P2 = { x: 1, y: 0 };
+
+  if (axisOverride) {
+    const len = Math.hypot(axisOverride.axis.x, axisOverride.axis.y);
+    if (len > 1e-9) {
+      let ax = axisOverride.axis.x / len;
+      let ay = axisOverride.axis.y / len;
+      if (ax < 0) {
+        ax = -ax;
+        ay = -ay;
+      }
+      origin = { ...axisOverride.origin };
+      axis = { x: ax, y: ay };
+    }
+  } else {
+    const guide = computePoseGroundGuide(frames, frameWidth, frameHeight);
+    if (guide) {
+      const dx = (guide.frameEndNorm.x - guide.frameStartNorm.x) * aspectRatio;
+      const dy = guide.frameEndNorm.y - guide.frameStartNorm.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-9) {
+        let ax = dx / len;
+        let ay = dy / len;
+        if (ax < 0) {
+          ax = -ax;
+          ay = -ay;
+        }
+        origin = { x: guide.frameStartNorm.x * aspectRatio, y: guide.frameStartNorm.y };
+        axis = { x: ax, y: ay };
+      }
+    }
+  }
+
+  const toAspect = (p: P2): P2 => ({
+    x: (p.x / frameWidth) * aspectRatio,
+    y: p.y / frameHeight,
+  });
+
+  const dist = (a: P2, b: P2) => Math.hypot(b.x - a.x, b.y - a.y);
+
+  interface ScaleSample {
+    u: number;
+    leg: number;
+    weight: number;
+  }
+
+  const samples: ScaleSample[] = [];
+  const legValues: number[] = [];
+  const bodyValues: number[] = [];
+
+  for (const kps of frames) {
+    const lHip = kpValid(kps, 11, 0.45);
+    const lKne = kpValid(kps, 13, 0.45);
+    const lAnk = kpValid(kps, 15, 0.45);
+    const rHip = kpValid(kps, 12, 0.45);
+    const rKne = kpValid(kps, 14, 0.45);
+    const rAnk = kpValid(kps, 16, 0.45);
+
+    const legs: { len: number; w: number }[] = [];
+
+    const addLeg = (h: P2 | null, k: P2 | null, a: P2 | null, minSingle: boolean) => {
+      if (!h || !k || !a) return;
+      if (minSingle) {
+        // Already checked >= 0.45; require higher confidence when only 1 leg visible
+        const hIdx = h === lHip ? 11 : 12;
+        const kIdx = k === lKne ? 13 : 14;
+        const aIdx = a === lAnk ? 15 : 16;
+        if (
+          (kps[hIdx]?.score ?? 0) < 0.5 ||
+          (kps[kIdx]?.score ?? 0) < 0.5 ||
+          (kps[aIdx]?.score ?? 0) < 0.5
+        ) {
+          return;
+        }
+      }
+      const ha = toAspect(h);
+      const ka = toAspect(k);
+      const aa = toAspect(a);
+      const thigh = dist(ha, ka);
+      const shank = dist(ka, aa);
+      const total = thigh + shank;
+      if (total < 0.03) return;
+      const dxShank = Math.abs(aa.x - ka.x);
+      const dyShank = Math.abs(aa.y - ka.y);
+      const shankAngle = Math.atan2(dxShank, dyShank);
+      const cosA = Math.cos(shankAngle);
+      const w = 1 + 1.5 * cosA * cosA;
+      legs.push({ len: total, w });
+    };
+
+    const hasLeft = !!(lHip && lKne && lAnk);
+    const hasRight = !!(rHip && rKne && rAnk);
+    addLeg(lHip, lKne, lAnk, hasLeft && !hasRight);
+    addLeg(rHip, rKne, rAnk, hasRight && !hasLeft);
+
+    if (legs.length === 0) continue;
+
+    const legNorm = legs.reduce((s, x) => s + x.len, 0) / legs.length;
+    const baseWeight = legs.reduce((s, x) => s + x.w, 0) / legs.length;
+
+    const hipRefPx =
+      lHip && rHip
+        ? { x: 0.5 * (lHip.x + rHip.x), y: 0.5 * (lHip.y + rHip.y) }
+        : (lHip ?? rHip)!;
+    const hipA = toAspect(hipRefPx);
+    const u = (hipA.x - origin.x) * axis.x + (hipA.y - origin.y) * axis.y;
+
+    samples.push({ u, leg: legNorm, weight: baseWeight });
+    legValues.push(legNorm);
+
+    // Optional trunk length for tighter height estimation
+    const lSho = kpValid(kps, 5, 0.45);
+    const rSho = kpValid(kps, 6, 0.45);
+    if ((lSho || rSho) && (lHip || rHip)) {
+      const shoPx =
+        lSho && rSho
+          ? { x: 0.5 * (lSho.x + rSho.x), y: 0.5 * (lSho.y + rSho.y) }
+          : (lSho ?? rSho)!;
+      const trunkNorm = dist(hipA, toAspect(shoPx));
+      if (trunkNorm > 0.02) {
+        bodyValues.push(legNorm + trunkNorm);
+      }
+    }
+  }
+
+  if (samples.length < 3) return null;
+
+  const medianLegNorm = medianSorted(legValues);
+  const medianBodyNorm = bodyValues.length >= 3 ? medianSorted(bodyValues) : null;
+
+  // Fit Huber-IRLS linear perspective ramp if enough samples span horizontal travel
+  const us = samples.map((s) => s.u);
+  const uMin = Math.min(...us);
+  const uMax = Math.max(...us);
+  const uSpan = uMax - uMin;
+
+  let perspective: PerspectiveCalibration | null = null;
+
+  if (samples.length >= 10 && uSpan >= 0.12 * aspectRatio) {
+    const uRef = medianSorted(us);
+    const n = samples.length;
+    const robW = new Array<number>(n).fill(1);
+    let a = medianLegNorm;
+    let b = 0;
+
+    for (let iter = 0; iter < 5; iter++) {
+      let sw = 0,
+        swx = 0,
+        swy = 0,
+        swxx = 0,
+        swxy = 0;
+      for (let i = 0; i < n; i++) {
+        const wi = samples[i].weight * robW[i];
+        const xi = samples[i].u - uRef;
+        const yi = samples[i].leg;
+        sw += wi;
+        swx += wi * xi;
+        swy += wi * yi;
+        swxx += wi * xi * xi;
+        swxy += wi * xi * yi;
+      }
+      const det = sw * swxx - swx * swx;
+      if (Math.abs(det) < 1e-12) break;
+      a = (swxx * swy - swx * swxy) / det;
+      b = (sw * swxy - swx * swy) / det;
+
+      const resids = samples.map((s) => Math.abs(s.leg - (a + b * (s.u - uRef))));
+      const mad = Math.max(medianSorted(resids) * 1.4826, 0.005 * Math.max(a, 0.05));
+      const delta = 1.345 * mad;
+      for (let i = 0; i < n; i++) {
+        const r = resids[i];
+        robW[i] = r <= delta ? 1 : delta / r;
+      }
+    }
+
+    if (a > 1e-4) {
+      const slope = b / a;
+      // Weighted R²
+      let sw = 0,
+        swy = 0;
+      for (let i = 0; i < n; i++) {
+        const wi = samples[i].weight * robW[i];
+        sw += wi;
+        swy += wi * samples[i].leg;
+      }
+      const yMean = sw > 0 ? swy / sw : a;
+      let ssTot = 0,
+        ssRes = 0;
+      for (let i = 0; i < n; i++) {
+        const wi = samples[i].weight * robW[i];
+        const pred = a + b * (samples[i].u - uRef);
+        ssRes += wi * (samples[i].leg - pred) ** 2;
+        ssTot += wi * (samples[i].leg - yMean) ** 2;
+      }
+      const rSquared = ssTot > 1e-12 ? Math.max(0, 1 - ssRes / ssTot) : 0;
+
+      const rAt = (uVal: number) => 1 + slope * (uVal - uRef);
+      const rMinSpan = rAt(uMin);
+      const rMaxSpan = rAt(uMax);
+      const depthChangePct =
+        rMinSpan > 0.1 ? Math.abs(rMaxSpan / rMinSpan - 1) * 100 : 0;
+
+      // Safety guard across full visible frame [0, aspectRatio]
+      const uFrame0 = (0 - origin.x) * axis.x + (0.5 - origin.y) * axis.y;
+      const uFrame1 = (aspectRatio - origin.x) * axis.x + (0.5 - origin.y) * axis.y;
+      const r0 = rAt(uFrame0);
+      const r1 = rAt(uFrame1);
+      const rSafe =
+        r0 >= 0.45 && r0 <= 2.2 && r1 >= 0.45 && r1 <= 2.2 && rMinSpan > 0.35 && rMaxSpan > 0.35;
+
+      perspective = {
+        origin,
+        axis,
+        uRef,
+        slope,
+        depthChangePct,
+        rSquared,
+        sampleCount: samples.length,
+        significant:
+          samples.length >= 10 &&
+          depthChangePct >= 2.5 &&
+          rSquared >= 0.35 &&
+          rSafe,
+        source: 'pose-limbs',
+      };
+    }
+  }
+
+  return {
+    medianLegNorm,
+    medianBodyNorm,
+    perspective,
+    sampleCount: samples.length,
+  };
+}
+
+/**
+ * Fit an exact linear perspective ramp from two standing head→shoe clicks of the
+ * same athlete at two different horizontal positions along the lane (zero cones).
+ */
+export function fitDualStandingPerspective(
+  p1Top: P2,
+  p1Bot: P2,
+  p2Top: P2,
+  p2Bot: P2,
+  aspectRatio: number,
+  trackTiltDeg = 0,
+): PerspectiveCalibration | null {
+  if (aspectRatio <= 0) return null;
+  const h1 = Math.hypot((p1Bot.x - p1Top.x) * aspectRatio, p1Bot.y - p1Top.y);
+  const h2 = Math.hypot((p2Bot.x - p2Top.x) * aspectRatio, p2Bot.y - p2Top.y);
+  if (h1 <= 0.02 || h2 <= 0.02) return null;
+
+  const rad = (trackTiltDeg * Math.PI) / 180;
+  const axis: P2 = { x: Math.cos(rad), y: Math.sin(rad) };
+  // Ensure axis.x >= 0
+  if (axis.x < 0) {
+    axis.x = -axis.x;
+    axis.y = -axis.y;
+  }
+  const origin: P2 = { x: 0, y: 0 };
+
+  const f1: P2 = { x: p1Bot.x * aspectRatio, y: p1Bot.y };
+  const f2: P2 = { x: p2Bot.x * aspectRatio, y: p2Bot.y };
+  const u1 = f1.x * axis.x + f1.y * axis.y;
+  const u2 = f2.x * axis.x + f2.y * axis.y;
+  if (Math.abs(u2 - u1) <= 0.05 * aspectRatio) return null;
+
+  const slope = (h2 / h1 - 1) / (u2 - u1);
+  const depthChangePct = Math.abs(h2 / h1 - 1) * 100;
+
+  return {
+    origin,
+    axis,
+    uRef: u1,
+    slope,
+    depthChangePct,
+    rSquared: 1,
+    sampleCount: 2,
+    significant: depthChangePct >= 1.5,
+    source: 'dual-standing',
+  };
+}
+
+/**
+ * Map a normalized video-frame point (0–1) to real-world metres along a 2-point
+ * calibrated track axis, with optional exact 1D projective yaw homography:
+ *   s(u) = D * (u / L) * (r(u_B) / r(u))
+ * Always oriented left-to-right (increasing with screen X) regardless of click order.
+ */
+export function evalTwoPointMeters(
+  ptNorm: P2,
+  aspectRatio: number,
+  lineStart: P2,
+  lineEnd: P2,
+  realMeters: number,
+  perspective?: PerspectiveCalibration | null,
+): number {
+  const aRaw: P2 = { x: lineStart.x * aspectRatio, y: lineStart.y };
+  const bRaw: P2 = { x: lineEnd.x * aspectRatio, y: lineEnd.y };
+  const A = bRaw.x >= aRaw.x ? aRaw : bRaw;
+  const B = bRaw.x >= aRaw.x ? bRaw : aRaw;
+  const P: P2 = { x: ptNorm.x * aspectRatio, y: ptNorm.y };
+
+  const dx = B.x - A.x;
+  const dy = B.y - A.y;
+  const L = Math.hypot(dx, dy);
+  if (L <= 1e-9 || realMeters <= 0) return 0;
+
+  const ex = dx / L;
+  const ey = dy / L;
+  const u = (P.x - A.x) * ex + (P.y - A.y) * ey;
+
+  if (perspective?.significant) {
+    const uP =
+      (P.x - perspective.origin.x) * perspective.axis.x +
+      (P.y - perspective.origin.y) * perspective.axis.y;
+    const uB =
+      (B.x - perspective.origin.x) * perspective.axis.x +
+      (B.y - perspective.origin.y) * perspective.axis.y;
+    const rP = 1 + perspective.slope * (uP - perspective.uRef);
+    const rB = 1 + perspective.slope * (uB - perspective.uRef);
+    if (rP > 0.35 && rB > 0.35) {
+      return realMeters * (u / L) * (rB / rP);
+    }
+  }
+
+  return realMeters * (u / L);
+}
+
+/**
+ * Map a normalized video-frame point (0–1) to real-world metres along the track
+ * when calibrated from a vertical reference (Athlete Height standing or pose mode).
+ */
+export function evalHeightModeMeters(
+  ptNorm: P2,
+  aspectRatio: number,
+  refFootNorm: P2,
+  pixelsPerMeter: number,
+  trackTiltDeg = 0,
+  perspective?: PerspectiveCalibration | null,
+): number {
+  if (pixelsPerMeter <= 1e-9) return 0;
+  const rad = (trackTiltDeg * Math.PI) / 180;
+  let ex = Math.cos(rad);
+  let ey = Math.sin(rad);
+  if (ex < 0) {
+    ex = -ex;
+    ey = -ey;
+  }
+
+  const P: P2 = { x: ptNorm.x * aspectRatio, y: ptNorm.y };
+  const R: P2 = { x: refFootNorm.x * aspectRatio, y: refFootNorm.y };
+  const u = (P.x - R.x) * ex + (P.y - R.y) * ey;
+
+  if (perspective?.significant) {
+    const uP =
+      (P.x - perspective.origin.x) * perspective.axis.x +
+      (P.y - perspective.origin.y) * perspective.axis.y;
+    const uR =
+      (R.x - perspective.origin.x) * perspective.axis.x +
+      (R.y - perspective.origin.y) * perspective.axis.y;
+    const rP = 1 + perspective.slope * (uP - perspective.uRef);
+    const rR = 1 + perspective.slope * (uR - perspective.uRef);
+    if (rP > 0.35 && rR > 0.35) {
+      return (u / pixelsPerMeter) * (rR / rP);
+    }
+  }
+
+  return u / pixelsPerMeter;
+}
+
+/**
+ * Sanity-check a calibration's pixelsPerMeter against the athlete's known standing
+ * height using rigid pose bone lengths.
+ */
+export function crossCheckCalibrationWithHeight(
+  pixelsPerMeter: number,
+  bodyScale: PoseBodyScaleSummary | null,
+  athleteHeightM: number,
+): HeightCrossCheck | null {
+  if (!bodyScale || pixelsPerMeter <= 1e-9 || athleteHeightM <= 0.5 || athleteHeightM > 2.6) {
+    return null;
+  }
+  const inferredHeightM =
+    bodyScale.medianBodyNorm !== null
+      ? bodyScale.medianBodyNorm / (pixelsPerMeter * ANTHRO_RATIOS.LEG_TRUNK_TO_HEIGHT)
+      : bodyScale.medianLegNorm / (pixelsPerMeter * ANTHRO_RATIOS.LEG_TO_HEIGHT);
+
+  const diffPct = ((inferredHeightM - athleteHeightM) / athleteHeightM) * 100;
+  const absDiff = Math.abs(diffPct);
+  const status: HeightCrossCheck['status'] =
+    absDiff <= 6 ? 'good' : absDiff <= 12 ? 'check' : 'mismatch';
+
+  return {
+    inferredHeightM,
+    enteredHeightM: athleteHeightM,
+    diffPct,
+    status,
+  };
+}
+
+/**
+ * Estimate pixelsPerMeter directly from the athlete's known standing height and
+ * pose rigid limb scale (zero-cone fallback mode, ±3–5%).
+ */
+export function estimatePpmFromAthleteHeight(
+  bodyScale: PoseBodyScaleSummary,
+  athleteHeightM: number,
+): number | null {
+  if (athleteHeightM <= 0.5 || athleteHeightM > 2.6) return null;
+  const ppm =
+    bodyScale.medianBodyNorm !== null
+      ? bodyScale.medianBodyNorm / (athleteHeightM * ANTHRO_RATIOS.LEG_TRUNK_TO_HEIGHT)
+      : bodyScale.medianLegNorm / (athleteHeightM * ANTHRO_RATIOS.LEG_TO_HEIGHT);
+  return ppm > 1e-6 ? ppm : null;
+}
+
+/**
+ * Project a normalized (0–1) point perpendicularly onto the infinite line
+ * passing through (lineA, lineB) in aspect-corrected coordinates.
+ */
+export function projectPointOntoSegmentLine(
+  pt: P2,
+  lineA: P2,
+  lineB: P2,
+  aspectRatio: number,
+): P2 {
+  const ar = aspectRatio > 0 ? aspectRatio : 1;
+  const ax = lineA.x * ar;
+  const ay = lineA.y;
+  const bx = lineB.x * ar;
+  const by = lineB.y;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-12) return { ...pt };
+
+  const px = pt.x * ar;
+  const py = pt.y;
+  const t = ((px - ax) * dx + (py - ay) * dy) / lenSq;
+  return {
+    x: (ax + t * dx) / ar,
+    y: ay + t * dy,
+  };
+}

@@ -64,7 +64,10 @@ export function useSprintMarkers(opts: {
       return autoEvents;
     }
 
-    const scaleOps = buildScaleOps(calibration, poseFrameW, poseFrameH);
+    const scaleOps = buildScaleOps(calibration, poseFrameW, poseFrameH, {
+      perspective: metrics?.activePerspective ?? null,
+      groundTiltDeg: metrics?.groundTiltDeg ?? 0,
+    });
     const forwardSign = (sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1);
 
     const contactDurationFrames = Math.max(1, Math.round(0.08 * fps));
@@ -77,7 +80,10 @@ export function useSprintMarkers(opts: {
         : { x: 0, y: 0 };
       const comDistance: number | null =
         hasCom && scaleOps
-          ? scaleOps.hSigned((m.contactSite.x - comPt.x!) * forwardSign)
+          ? scaleOps.posMeters
+            ? (scaleOps.posMeters(m.contactSite) - scaleOps.posMeters(comAtContact)) *
+              forwardSign
+            : scaleOps.hSigned((m.contactSite.x - comPt.x!) * forwardSign)
           : null;
       return {
         id: m.id,

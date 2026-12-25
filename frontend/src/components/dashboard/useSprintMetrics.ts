@@ -25,6 +25,10 @@ import {
   findSubframeCrossing,
   computeSegmentalCoM,
   evalPolyMeters,
+  evalTwoPointMeters,
+  evalHeightModeMeters,
+  analyzePoseBodyScale,
+  crossCheckCalibrationWithHeight,
   monotonicPrefilter,
   smoothingSpline1D,
   asymmetryIndex,
@@ -32,7 +36,13 @@ import {
   fitSlopedGroundLine,
   validateSprintMetrics,
 } from './sprintMath';
-import type { P2, JointTimeSeries, SanityWarning } from './sprintMath';
+import type {
+  P2,
+  JointTimeSeries,
+  SanityWarning,
+  PerspectiveCalibration,
+  HeightCrossCheck,
+} from './sprintMath';
 
 export type { P2, JointTimeSeries, SanityWarning };
 
@@ -116,6 +126,10 @@ export interface SprintMetrics {
   avgComDistance: number | null; // m
   /** Estimated track/camera ground slope in degrees. */
   groundTiltDeg?: number;
+  /** Active camera-yaw perspective correction applied to spatial metrics (if significant). */
+  activePerspective?: PerspectiveCalibration | null;
+  /** Optional athlete-height sanity cross-check against calibration scale. */
+  heightCrossCheck?: HeightCrossCheck | null;
   /** Automated biomechanical plausibility warnings & advisories. */
   sanityWarnings: SanityWarning[];
   // ── Extended mechanics summaries ────────────────────────────────────────────
@@ -221,10 +235,51 @@ export function buildScaleOps(
   calibration: CalibrationData | null,
   frameWidth: number,
   frameHeight: number,
+  runtimeContext?: {
+    perspective?: PerspectiveCalibration | null;
+    groundTiltDeg?: number;
+  },
 ): ScaleOps {
   if (!calibration || frameWidth <= 0 || frameHeight <= 0) return null;
   const ar = calibration.aspectRatio;
   const poly = calibration.polyCalibration;
+  const effectivePerspective =
+    calibration.perspective ??
+    (calibration.autoPerspective !== false
+      ? (runtimeContext?.perspective ?? null)
+      : null);
+  const isHeightMode =
+    calibration.method === 'height-standing' ||
+    calibration.method === 'height-pose' ||
+    (!poly && calibration.lineAngleDeg > 60);
+  const trackTiltDeg = runtimeContext?.groundTiltDeg ?? 0;
+
+  let posMeters: (p: P2) => number;
+  if (poly) {
+    posMeters = (p: P2) =>
+      evalPolyMeters({ x: p.x / frameWidth, y: p.y / frameHeight }, ar, poly);
+  } else if (isHeightMode) {
+    posMeters = (p: P2) =>
+      evalHeightModeMeters(
+        { x: p.x / frameWidth, y: p.y / frameHeight },
+        ar,
+        calibration.lineEnd,
+        calibration.pixelsPerMeter,
+        trackTiltDeg,
+        effectivePerspective,
+      );
+  } else {
+    posMeters = (p: P2) =>
+      evalTwoPointMeters(
+        { x: p.x / frameWidth, y: p.y / frameHeight },
+        ar,
+        calibration.lineStart,
+        calibration.lineEnd,
+        calibration.realMeters,
+        effectivePerspective,
+      );
+  }
+
   return {
     h: (dx: number) =>
       ((Math.abs(dx) / frameWidth) * ar) / calibration.pixelsPerMeter,
@@ -235,10 +290,7 @@ export function buildScaleOps(
       const ny = dy / frameHeight;
       return Math.sqrt(nx * nx + ny * ny) / calibration.pixelsPerMeter;
     },
-    posMeters: poly
-      ? (p: P2) =>
-          evalPolyMeters({ x: p.x / frameWidth, y: p.y / frameHeight }, ar, poly)
-      : undefined,
+    posMeters,
   };
 }
 
@@ -574,7 +626,9 @@ export function detectContacts(
         const com = comPts[start];
         const comDist: number | null =
           site && com && scaleOps
-            ? scaleOps.hSigned((site.x - com.x) * forwardSign)
+            ? scaleOps.posMeters
+              ? (scaleOps.posMeters(site) - scaleOps.posMeters(com)) * forwardSign
+              : scaleOps.hSigned((site.x - com.x) * forwardSign)
             : null;
 
         let prevEvt: GroundContactEvent | null = null;
@@ -763,16 +817,85 @@ export function useSprintMetrics(
     const fw = Math.max(1, frameWidth);
     const fh = Math.max(1, frameHeight);
     const ar = calibration.aspectRatio;
-    const poly = calibration.polyCalibration;
-    const scaleOps = buildScaleOps(calibration, frameWidth, frameHeight);
     const forwardSign = (sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1);
+
+    // ── Shared sloped ground-line & resolution-independent leg scale ────────
+    const legScales: number[] = [];
+    for (let i = 0; i < totalFrames; i++) {
+      if (lHip[i] && lAnk[i]) legScales.push(Math.abs(lAnk[i]!.y - lHip[i]!.y));
+      if (rHip[i] && rAnk[i]) legScales.push(Math.abs(rAnk[i]!.y - rHip[i]!.y));
+    }
+    const bodyScalePx = legScales.length > 0 ? medianNum(legScales) : 60;
+    const comSpeedPx = computePointSpeeds(com, fps);
+
+    // Collect low-velocity foot candidates from BOTH feet for a shared track floor fit
+    const buildLowFoot = (
+      toe: (P2 | null)[],
+      stoe: (P2 | null)[],
+      heel: (P2 | null)[],
+      ank: (P2 | null)[],
+    ) =>
+      all.map((_, i) => {
+        const cs = [toe[i], stoe[i], heel[i]].filter((p): p is P2 => p !== null);
+        if (cs.length > 0) return cs.reduce((a, b) => (b.y > a.y ? b : a));
+        return ank[i];
+      });
+    const lFootComp = buildLowFoot(lToe, lSmallToe, lHeel, lAnk);
+    const rFootComp = buildLowFoot(rToe, rSmallToe, rHeel, rAnk);
+    const lFootSpd = computePointSpeeds(lFootComp, fps);
+    const rFootSpd = computePointSpeeds(rFootComp, fps);
+
+    const groundCandidates: P2[] = [];
+    for (const [seq, sp] of [
+      [lFootComp, lFootSpd],
+      [rFootComp, rFootSpd],
+    ] as const) {
+      for (let i = 0; i < totalFrames; i++) {
+        const p = seq[i];
+        const v = sp[i];
+        if (!p) continue;
+        const vRef = comSpeedPx[i] ?? bodyScalePx * 2;
+        if (v === null || v < Math.max(0.45 * vRef, 0.5 * bodyScalePx)) {
+          groundCandidates.push(p);
+        }
+      }
+    }
+    const sharedGroundLine =
+      fitSlopedGroundLine(groundCandidates) ??
+      fitSlopedGroundLine(
+        [...lFootComp, ...rFootComp].filter((p): p is P2 => p !== null),
+      );
+
+    // ── Pose-derived body scale & auto-perspective (camera yaw) estimate ────
+    const poseBodyScale = analyzePoseBodyScale(all, fw, fh, ar);
+    const resolvedPerspective =
+      calibration.perspective ??
+      (calibration.autoPerspective !== false
+        ? (poseBodyScale?.perspective ?? null)
+        : null);
+    const activePerspective = resolvedPerspective?.significant
+      ? resolvedPerspective
+      : null;
+    const heightCrossCheck =
+      calibration.athleteHeightM && calibration.athleteHeightM > 0
+        ? crossCheckCalibrationWithHeight(
+            calibration.pixelsPerMeter,
+            poseBodyScale,
+            calibration.athleteHeightM,
+          )
+        : null;
+
+    const scaleOps = buildScaleOps(calibration, frameWidth, frameHeight, {
+      perspective: activePerspective,
+      groundTiltDeg: sharedGroundLine?.tiltDeg ?? 0,
+    });
 
     // ── CoM trajectory (Kalman + direction norm + monotonicity pre-filter + smoothing spline) ──
     const comSeries: CoMSeries = (() => {
       const rawMeters: (number | null)[] = com.map((p) => {
         if (!p) return null;
-        if (poly && frameWidth > 0 && frameHeight > 0) {
-          return evalPolyMeters({ x: p.x / frameWidth, y: p.y / frameHeight }, ar, poly);
+        if (scaleOps?.posMeters) {
+          return scaleOps.posMeters(p);
         }
         const mScale =
           frameWidth > 0
@@ -888,53 +1011,6 @@ export function useSprintMetrics(
     const rightThigh = sA(rHip, rKne, sRHip, sRKne, forwardSign);
     const leftShin = iA(lKne, lAnk, sLKne, sLAnk);
     const rightShin = iA(rKne, rAnk, sRKne, sRAnk);
-
-    // ── Shared sloped ground-line & resolution-independent leg scale ────────
-    const legScales: number[] = [];
-    for (let i = 0; i < totalFrames; i++) {
-      if (lHip[i] && lAnk[i]) legScales.push(Math.abs(lAnk[i]!.y - lHip[i]!.y));
-      if (rHip[i] && rAnk[i]) legScales.push(Math.abs(rAnk[i]!.y - rHip[i]!.y));
-    }
-    const bodyScalePx = legScales.length > 0 ? medianNum(legScales) : 60;
-    const comSpeedPx = computePointSpeeds(com, fps);
-
-    // Collect low-velocity foot candidates from BOTH feet for a shared track floor fit
-    const buildLowFoot = (
-      toe: (P2 | null)[],
-      stoe: (P2 | null)[],
-      heel: (P2 | null)[],
-      ank: (P2 | null)[],
-    ) =>
-      all.map((_, i) => {
-        const cs = [toe[i], stoe[i], heel[i]].filter((p): p is P2 => p !== null);
-        if (cs.length > 0) return cs.reduce((a, b) => (b.y > a.y ? b : a));
-        return ank[i];
-      });
-    const lFootComp = buildLowFoot(lToe, lSmallToe, lHeel, lAnk);
-    const rFootComp = buildLowFoot(rToe, rSmallToe, rHeel, rAnk);
-    const lFootSpd = computePointSpeeds(lFootComp, fps);
-    const rFootSpd = computePointSpeeds(rFootComp, fps);
-
-    const groundCandidates: P2[] = [];
-    for (const [seq, sp] of [
-      [lFootComp, lFootSpd],
-      [rFootComp, rFootSpd],
-    ] as const) {
-      for (let i = 0; i < totalFrames; i++) {
-        const p = seq[i];
-        const v = sp[i];
-        if (!p) continue;
-        const vRef = comSpeedPx[i] ?? bodyScalePx * 2;
-        if (v === null || v < Math.max(0.45 * vRef, 0.5 * bodyScalePx)) {
-          groundCandidates.push(p);
-        }
-      }
-    }
-    const sharedGroundLine =
-      fitSlopedGroundLine(groundCandidates) ??
-      fitSlopedGroundLine(
-        [...lFootComp, ...rFootComp].filter((p): p is P2 => p !== null),
-      );
 
     // ── Ground contacts (sloped ground + velocity pinning + sub-frame) ──────
     const leftC = detectContacts(lHeel, lToe, fps, 'left', com, [], scaleOps, flipH, {
@@ -1092,6 +1168,8 @@ export function useSprintMetrics(
         return ds.length ? avg(ds) : null;
       })(),
       groundTiltDeg: sharedGroundLine?.tiltDeg,
+      activePerspective,
+      heightCrossCheck,
       sanityWarnings,
       frontSideRatio: {
         left: computeFrontSidePct(leftThigh.angle),

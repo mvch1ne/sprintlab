@@ -236,9 +236,31 @@ Videos below $50\,\text{fps}$ also emit an advisory noting the $\pm\frac{500}{\t
 
 ---
 
-## Distance Scaling & Multi-Point Polynomial Calibration
+## Distance Scaling, Perspective Homography & Calibration
 
-In **2-Point** calibration, horizontal and 2D distances are converted using the uniform aspect-ratio-corrected scale factor $\text{ppm}$.
+### Smart 2-Point Sloped-Axis & Exact 1D Projective Yaw Homography
+
+In **Smart 2-Point** mode (`evalTwoPointMeters`), endpoints $A$ and $B$ (converted to aspect-corrected normalized space and always oriented left-to-right so $B_x \ge A_x$) define the unit running-track axis:
+
+$$\hat{\mathbf{e}} = \frac{B - A}{\|B - A\|}, \qquad L = \|B - A\|, \qquad u(P) = (P - A)\cdot\hat{\mathbf{e}}$$
+
+Projecting all CoM and foot-contact positions along $\hat{\mathbf{e}}$ eliminates tripod roll/tilt error.
+
+When the camera is not perfectly parallel to the lane (yaw angle $\psi \neq 0$), inverse depth $1/Z$ is a linear function of image position $u$ along the running line. Because an athlete's rigid lower-limb bone length (`thigh + shank`, weighted by $1 + 1.5\cos^2\theta_{\text{shank}}$ toward vertical mid-stance frames) scales proportionally to $1/Z(u)$, a 5-iteration Huber-IRLS regression (`analyzePoseBodyScale`) recovers the linear apparent-size ratio $r(u) = 1 + \gamma (u - u_{\text{ref}})$ with zero extra cones. Combining $r(u)$ with the two known points separated by distance $D$ yields an **exact 1D projective homography**:
+
+$$s(u) - s(u_A) = D \cdot \frac{u}{L} \cdot \frac{r(u_B)}{r(u)}$$
+
+When the camera is parallel ($r(u) \equiv 1$, or when the fitted gradient is $< 2.5\%$ / $R^2 < 0.35$), this reduces identically to uniform sloped-axis linear scaling $s(u) = D \cdot (u / L)$.
+
+### Athlete Height Mode & Anthropometric Cross-Check
+
+In **Athlete Height** mode (`evalHeightModeMeters`), horizontal distances project along the detected sloped ground axis $\hat{\mathbf{e}} = (\cos\theta_{\text{ground}}, \sin\theta_{\text{ground}})$ using either a clicked standing height (`height-standing`, optionally with two standing spots via `fitDualStandingPerspective`) or rigid pose bone proportions (`estimatePpmFromAthleteHeight`):
+
+$$\text{thigh} + \text{shank} = 0.491\,H, \qquad \text{thigh} + \text{shank} + \text{trunk} = 0.771\,H$$
+
+The same `ANTHRO_RATIOS` (Drillis & Contini 1966 / de Leva 1996) power `crossCheckCalibrationWithHeight` to flag calibration-scale mismatches against the athlete's known standing height.
+
+### Multi-Point (Lens) Polynomial Calibration
 
 In **Multi-Point (Lens)** calibration (`fitPolynomialCalibration` / `evalPolyMeters`), 3+ track markers with known real-world distances define:
 1. A principal running-line axis (correcting camera tilt).

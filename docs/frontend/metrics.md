@@ -29,6 +29,14 @@ This separation means the math is independently testable. See [Testing](/testing
 | `computeSegmentalCoM` | `(kps, scoreMin?) → P2 \| null` | 12-segment de Leva/Dempster Center of Mass |
 | `findSubframeCrossing` | `(ys, idx, threshold) → number` | Sub-frame Catmull-Rom cubic threshold crossing |
 | `fitPolynomialCalibration` | `(markers, ar) → PolyCalibrationData \| null` | 2nd-order lens distortion & camera-tilt fit |
+| `computePoseGroundGuide` | `(frames, fw, fh) → PoseGroundGuide \| null` | Fitted normalized (0–1) foot-strike ground guide rail |
+| `analyzePoseBodyScale` | `(frames, fw, fh, ar, axis?) → PoseBodyScaleSummary \| null` | Rigid limb scale & Huber-IRLS camera-yaw perspective ramp |
+| `fitDualStandingPerspective` | `(p1Top, p1Bot, p2Top, p2Bot, ar, tilt?) → PerspectiveCalibration \| null` | Zero-cone camera-yaw perspective fit from 2 standing frames |
+| `evalTwoPointMeters` | `(ptNorm, ar, a, b, meters, persp?) → number` | Sloped-axis & exact 1D projective yaw homography position mapper |
+| `evalHeightModeMeters` | `(ptNorm, ar, refFoot, ppm, tilt?, persp?) → number` | Track-axis position mapper for vertical Athlete Height calibration |
+| `crossCheckCalibrationWithHeight` | `(ppm, bodyScale, heightM) → HeightCrossCheck \| null` | Sanity-check calibration scale against known athlete height |
+| `estimatePpmFromAthleteHeight` | `(bodyScale, heightM) → number \| null` | Zero-cone pose-only scale estimate from `ANTHRO_RATIOS` |
+| `projectPointOntoSegmentLine` | `(pt, lineA, lineB, ar) → P2` | Aspect-corrected perpendicular snap onto running-path guide |
 | `analyzeSprintSegment` | `(t, xNorm, xStart, xFinish, noiseStd?) → SprintSegmentAnalysis \| null` | Monotonic pre-filter → smoothing spline → integral check & constraint |
 | `computeForceVelocityProfile` | `(steps, massKg, heightM) → ForceVelocityProfile \| null` | Video-derived Samozino/Morin F-V profile |
 | `asymmetryIndex` | `(left, right) → number \| null` | Bilateral Asymmetry Index (ASI %) |
@@ -81,7 +89,7 @@ Returns `null` if:
 
 1. **Extract & repair landmarks** — `col(idx)` applies the `score ≥ 0.35` threshold across all frames; `repairLegCrossovers` fixes 1-frame left/right swaps and isolated glitches on knees, ankles, toes, small toes, and heels.
 2. **Segmental CoM & anatomical trunk** — `computeSegmentalCoM` computes 12-segment de Leva/Dempster CoM (hip-midpoint fallback); `torso` uses `hipMid → shoulderMid` (`com → nose` fallback).
-3. **Scale operations (`buildScaleOps`)** — shared with `useSprintMarkers.ts`; supports both uniform 2-Point scaling and Multi-Point `evalPolyMeters` lens calibration.
+3. **Scale operations (`buildScaleOps`)** — shared with `useSprintMarkers.ts`; supports Smart 2-Point sloped-axis projection with automatic pose-derived 1D projective yaw homography (`evalTwoPointMeters`), Athlete Height calibration (`evalHeightModeMeters`), and Multi-Point `evalPolyMeters` lens calibration, plus optional athlete-height cross-checking (`crossCheckCalibrationWithHeight`).
 4. **CoM trajectory** — Kalman+RTS smoothing → direction normalization (honouring both `sprintDirection` and `flipH`) → `monotonicPrefilter` → Reinsch `smoothingSpline1D` for speed & signed acceleration.
 5. **Ground contacts & dual-cycle metrics** — fits one shared sloped ground line (`fitSlopedGroundLine`) across low-velocity foot candidates from both feet, runs dual-cue `detectContacts` (height above sloped floor + foot-velocity pinning + FPS-adaptive gap fill + Catmull-Rom sub-frame crossing + median stance `contactSite`), then merges chronologically via `recomputeStepMetrics`. Each row is causally aligned to push-off $i$ and computes both the **Step Cycle** (`GCT + Flight = Step T`, `Freq`, `Step L`, `C.Len`, `F.Dist`, `Step V`, `RSI`, `stanceRatio`) and the **Single-Leg Stride Cycle** (`GCT + Swing = Stride T`, `Stride L`, formal stride `dutyFactor = GCT / Stride T`). Block-start double support and missed contralateral steps are guarded automatically, and clip-edge `truncated` steps are excluded from GCT averages. See [Biomechanics & Optimization](/biomechanics).
 6. **Angular time series** — `buildSeries` runs Kalman+RTS + FPS-adaptive cubic Savitzky-Golay for every joint and segment. Thigh angles are forward-normalized by `(sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1)` so positive is always front-side, and `stanceThighVelAtTD` is signed retraction velocity (`+` = active backward paw-back).

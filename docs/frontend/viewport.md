@@ -13,7 +13,7 @@ Viewport composes these hooks from `frontend/src/hooks/`:
 | `useVideoPlayback` | File loading, drag-and-drop upload, FPS probing, playback state, frame tracking |
 | `useFrameBuffer` | Fetches & manages the OpenCV `SLFB` v1 GPU `ImageBitmap` frame buffer |
 | `useZoomPan` | Scale/translate transforms, wheel zoom, pointer panning, toolbar zoom/pan controls |
-| `useCalibration` | 2-point & multi-point polynomial lens calibration state |
+| `useCalibration` | Smart 2-Point (yaw/slope), Athlete Height (zero-cone), & Multi-Point lens calibration state |
 | `useMeasurements` | Distance & angle measurement tools and calibrated results |
 | `useSprintMarkers` | Sprint markers, manual contacts, merged contact list, recomputed ASI & sanity QA |
 | `useCoM` | Centre of Mass visibility toggle and recorded events |
@@ -50,7 +50,7 @@ The toolbar exposes five curated broadcast and 3D visualization modes (all shari
 
 ## Zoom, Pan & Unified Coordinates
 
-`VideoLayer` sits inside a CSS `translate(x, y) scale(scale) [scaleX(-1)]` wrapper, while `PoseOverlay`, `CalibrationOverlay`, `MeasurementOverlay`, and `CropOverlay` render **outside** the transform wrapper and share `frontend/src/lib/viewportCoords.ts` (`containRect`, `videoNormToScreen`, `screenToVideoNorm`). This keeps text labels right-side-up under `flipH`, prevents letterboxing skew, and keeps strokes sharp up to 8× zoom. The viewport header includes dedicated Zoom In / Out / Reset and Pan-mode toggle buttons.
+`VideoLayer` sits inside a CSS `translate(x, y) scale(scale) [scaleX(-1)]` wrapper, while `PoseOverlay`, `CalibrationOverlay`, `MeasurementOverlay`, and `CropOverlay` render **outside** the transform wrapper and share `frontend/src/lib/viewportCoords.ts` (`containRect`, `videoNormToScreen`, `screenToVideoNorm`). This keeps text labels right-side-up under `flipH`, prevents letterboxing skew, and keeps strokes sharp up to 8× zoom. The viewport header includes dedicated Zoom In / Out / Reset and Pan-mode toggle buttons. When no video is loaded, the empty-state landing canvas displays a concise **Recording tips for accurate analysis** card (also available via the **Filming tips** toggle inside `CalibrationOverlay` and in `HelpModal`), and `MeasurementPanel` surfaces live yaw-correction and athlete-height cross-check badges alongside calibration visibility controls.
 
 ## Frame-Exact Playback & Smooth Hold-to-Scrub
 

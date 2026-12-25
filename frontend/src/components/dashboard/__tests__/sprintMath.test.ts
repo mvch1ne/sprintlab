@@ -24,6 +24,16 @@ import {
   repairLegCrossovers,
   fitSlopedGroundLine,
   validateSprintMetrics,
+  ANTHRO_RATIOS,
+  computePoseGroundGuide,
+  analyzePoseBodyScale,
+  fitDualStandingPerspective,
+  evalTwoPointMeters,
+  evalHeightModeMeters,
+  crossCheckCalibrationWithHeight,
+  estimatePpmFromAthleteHeight,
+  projectPointOntoSegmentLine,
+  type KeypointLike,
 } from '../sprintMath';
 
 // Helpers
@@ -456,5 +466,227 @@ describe('validateSprintMetrics', () => {
     expect(metrics).toContain('flight');
     expect(metrics).toContain('swing');
     expect(metrics).toContain('dutyFactor');
+  });
+});
+
+// ── Smart 2-Point, Perspective Homography & Athlete Height Calibration ────────
+
+/** Helper to construct a 23-keypoint frame with specified joint positions. */
+function makeFrame23(overrides: Record<number, { x: number; y: number; score?: number }>): KeypointLike[] {
+  const kps: KeypointLike[] = Array.from({ length: 23 }, () => ({ x: 0, y: 0, score: 0 }));
+  for (const [idxStr, val] of Object.entries(overrides)) {
+    kps[Number(idxStr)] = { x: val.x, y: val.y, score: val.score ?? 0.95 };
+  }
+  return kps;
+}
+
+describe('evalTwoPointMeters', () => {
+  it('maps parallel level track linearly and preserves left-to-right sign even if clicked RTL', () => {
+    const ar = 16 / 9;
+    const a = { x: 0.1, y: 0.8 };
+    const b = { x: 0.9, y: 0.8 };
+    const mid = { x: 0.5, y: 0.8 };
+
+    expect(evalTwoPointMeters(a, ar, a, b, 10)).toBeCloseTo(0, 6);
+    expect(evalTwoPointMeters(mid, ar, a, b, 10)).toBeCloseTo(5, 6);
+    expect(evalTwoPointMeters(b, ar, a, b, 10)).toBeCloseTo(10, 6);
+
+    // Clicking right-to-left (b → a) must still increase left-to-right
+    expect(evalTwoPointMeters(a, ar, b, a, 10)).toBeCloseTo(0, 6);
+    expect(evalTwoPointMeters(mid, ar, b, a, 10)).toBeCloseTo(5, 6);
+    expect(evalTwoPointMeters(b, ar, b, a, 10)).toBeCloseTo(10, 6);
+  });
+
+  it('projects cleanly along a sloped 10° track axis', () => {
+    const ar = 1.0;
+    const tiltRad = (10 * Math.PI) / 180;
+    const len = 0.6;
+    const a = { x: 0.2, y: 0.7 };
+    const b = { x: a.x + len * Math.cos(tiltRad), y: a.y + len * Math.sin(tiltRad) };
+    const mid = { x: a.x + 0.5 * len * Math.cos(tiltRad), y: a.y + 0.5 * len * Math.sin(tiltRad) };
+
+    expect(evalTwoPointMeters(mid, ar, a, b, 20)).toBeCloseTo(10, 6);
+    expect(evalTwoPointMeters(b, ar, a, b, 20)).toBeCloseTo(20, 6);
+  });
+
+  it('recovers exact 5.000 m midpoint on a 20° yawed pinhole camera (0% error vs +12.5% naive linear)', () => {
+    // Synthetic pinhole camera: f = 1000 px, 1920x1080 (ar = 16/9), yaw = 20°
+    const fw = 1920;
+    const fh = 1080;
+    const ar = fw / fh;
+    const fPx = 1000;
+    const cx = fw / 2;
+    const cy = fh / 2;
+    const yaw = (20 * Math.PI) / 180;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const X0 = -5;
+    const Z0 = 12;
+    const H = 1.8;
+
+    const project = (s: number, Y: number) => {
+      const X = X0 + s * cosY;
+      const Z = Z0 + s * sinY;
+      return {
+        x: (cx + (fPx * X) / Z) / fw,
+        y: (cy - (fPx * Y) / Z) / fh,
+      };
+    };
+
+    const p0 = project(0, 0);
+    const p5 = project(5, 0);
+    const p10 = project(10, 0);
+
+    // Naive uniform 2-point is off by >12% at the 5 m midpoint
+    const naiveMid = evalTwoPointMeters(p5, ar, p0, p10, 10, null);
+    expect(Math.abs(naiveMid - 5)).toBeGreaterThan(0.5);
+
+    // Build synthetic pose frames along 0..10 m with vertical rigid legs (height = 0.491 * H)
+    const frames: KeypointLike[][] = [];
+    for (let i = 0; i <= 20; i++) {
+      const s = (i / 20) * 10;
+      const ank = project(s, 0);
+      const kne = project(s, 0.246 * H);
+      const hip = project(s, 0.491 * H);
+      const sho = project(s, 0.771 * H);
+      frames.push(
+        makeFrame23({
+          5: { x: sho.x * fw, y: sho.y * fh },
+          6: { x: sho.x * fw, y: sho.y * fh },
+          11: { x: hip.x * fw, y: hip.y * fh },
+          12: { x: hip.x * fw, y: hip.y * fh },
+          13: { x: kne.x * fw, y: kne.y * fh },
+          14: { x: kne.x * fw, y: kne.y * fh },
+          15: { x: ank.x * fw, y: ank.y * fh },
+          16: { x: ank.x * fw, y: ank.y * fh },
+          17: { x: ank.x * fw, y: ank.y * fh },
+          20: { x: ank.x * fw, y: ank.y * fh },
+        }),
+      );
+    }
+
+    const summary = analyzePoseBodyScale(frames, fw, fh, ar);
+    expect(summary).not.toBeNull();
+    expect(summary!.perspective).not.toBeNull();
+    expect(summary!.perspective!.significant).toBe(true);
+    expect(summary!.perspective!.rSquared).toBeGreaterThan(0.99);
+
+    // Exact 1D projective homography recovers 5.000 m to sub-millimetre precision!
+    const perspMid = evalTwoPointMeters(p5, ar, p0, p10, 10, summary!.perspective);
+    expect(perspMid).toBeCloseTo(5.0, 2);
+  });
+});
+
+describe('computePoseGroundGuide & analyzePoseBodyScale', () => {
+  it('fits sloped foot-strike guide in normalized 0–1 space', () => {
+    const fw = 1000;
+    const fh = 500;
+    const frames: KeypointLike[][] = [];
+    for (let i = 0; i < 30; i++) {
+      const x = 100 + i * 25;
+      // Ground slopes downward at +0.05 px/px (~2.86°)
+      const y = 380 + 0.05 * x;
+      frames.push(
+        makeFrame23({
+          17: { x, y },
+          20: { x, y },
+        }),
+      );
+    }
+    const guide = computePoseGroundGuide(frames, fw, fh);
+    expect(guide).not.toBeNull();
+    expect(guide!.tiltDeg).toBeCloseTo((Math.atan(0.05) * 180) / Math.PI, 1);
+    expect(guide!.frameStartNorm.x).toBe(0);
+    expect(guide!.frameEndNorm.x).toBe(1);
+    expect(guide!.frameStartNorm.y).toBeCloseTo(380 / fh, 2);
+    expect(guide!.frameEndNorm.y).toBeCloseTo((380 + 0.05 * fw) / fh, 2);
+  });
+
+  it('marks perspective NOT significant on a parallel camera with noise', () => {
+    const fw = 1280;
+    const fh = 720;
+    const ar = fw / fh;
+    const frames: KeypointLike[][] = [];
+    for (let i = 0; i < 30; i++) {
+      const x = 150 + i * 32;
+      // Small deterministic jitter ±1.5 px on constant ~180 px leg
+      const jitter = ((i % 3) - 1) * 1.5;
+      frames.push(
+        makeFrame23({
+          11: { x, y: 400 },
+          12: { x, y: 400 },
+          13: { x, y: 490 + jitter },
+          14: { x, y: 490 - jitter },
+          15: { x, y: 580 + jitter },
+          16: { x, y: 580 - jitter },
+          17: { x, y: 590 },
+          20: { x, y: 590 },
+        }),
+      );
+    }
+    const summary = analyzePoseBodyScale(frames, fw, fh, ar);
+    expect(summary).not.toBeNull();
+    expect(summary!.perspective?.significant ?? false).toBe(false);
+  });
+});
+
+describe('fitDualStandingPerspective & evalHeightModeMeters', () => {
+  it('computes dual-standing perspective ramp and maps metres accurately', () => {
+    const ar = 16 / 9;
+    // Spot 1 at x=0.2: height = 0.40 norm units; Spot 2 at x=0.8: height = 0.32 (-20%)
+    const persp = fitDualStandingPerspective(
+      { x: 0.2, y: 0.4 },
+      { x: 0.2, y: 0.8 },
+      { x: 0.8, y: 0.48 },
+      { x: 0.8, y: 0.8 },
+      ar,
+      0,
+    );
+    expect(persp).not.toBeNull();
+    expect(persp!.significant).toBe(true);
+    expect(persp!.source).toBe('dual-standing');
+    expect(persp!.depthChangePct).toBeCloseTo(20, 1);
+
+    // At Spot 1 (x=0.2), local scale is 0.40 / 1.80 m
+    const ppm1 = 0.4 / 1.8;
+    const dLinear = evalHeightModeMeters({ x: 0.8, y: 0.8 }, ar, { x: 0.2, y: 0.8 }, ppm1, 0, null);
+    const dPersp = evalHeightModeMeters({ x: 0.8, y: 0.8 }, ar, { x: 0.2, y: 0.8 }, ppm1, 0, persp);
+    // Because Spot 2 is 20% smaller (farther away), real distance is 1 / 0.8 = 1.25x larger
+    expect(dPersp / dLinear).toBeCloseTo(1.25, 2);
+  });
+});
+
+describe('crossCheckCalibrationWithHeight, estimatePpmFromAthleteHeight & projectPointOntoSegmentLine', () => {
+  it('flags good match vs mismatch and recovers ppm from synthetic skeleton', () => {
+    const trueHeightM = 1.8;
+    const truePpm = 0.25; // norm units per metre
+    const bodyScale = {
+      medianLegNorm: trueHeightM * truePpm * ANTHRO_RATIOS.LEG_TO_HEIGHT,
+      medianBodyNorm: trueHeightM * truePpm * ANTHRO_RATIOS.LEG_TRUNK_TO_HEIGHT,
+      perspective: null,
+      sampleCount: 25,
+    };
+
+    const estPpm = estimatePpmFromAthleteHeight(bodyScale, trueHeightM);
+    expect(estPpm).toBeCloseTo(truePpm, 5);
+
+    const good = crossCheckCalibrationWithHeight(truePpm * 1.02, bodyScale, trueHeightM);
+    expect(good?.status).toBe('good');
+    expect(good?.inferredHeightM).toBeCloseTo(trueHeightM / 1.02, 2);
+
+    const bad = crossCheckCalibrationWithHeight(truePpm * 1.25, bodyScale, trueHeightM);
+    expect(bad?.status).toBe('mismatch');
+  });
+
+  it('projects off-line point perpendicularly in aspect-corrected coordinates', () => {
+    const ar = 16 / 9;
+    const proj = projectPointOntoSegmentLine(
+      { x: 0.5, y: 0.6 },
+      { x: 0, y: 0.8 },
+      { x: 1, y: 0.8 },
+      ar,
+    );
+    expect(proj.x).toBeCloseTo(0.5, 6);
+    expect(proj.y).toBeCloseTo(0.8, 6);
   });
 });

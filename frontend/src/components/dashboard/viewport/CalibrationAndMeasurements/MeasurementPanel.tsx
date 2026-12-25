@@ -8,10 +8,16 @@ import {
 
 import type { Measurement } from './MeasurementOverlay';
 import type { CalibrationData } from './CalibrationOverlay';
+import type {
+  PerspectiveCalibration,
+  HeightCrossCheck,
+} from '../../sprintMath';
 
 interface Props {
   measurements: Measurement[];
   calibration?: CalibrationData | null;
+  activePerspective?: PerspectiveCalibration | null;
+  heightCrossCheck?: HeightCrossCheck | null;
   showCalibration?: boolean;
   onToggleShowCalibration?: () => void;
   onRecalibrate?: () => void;
@@ -133,6 +139,8 @@ function MeasurementRow({
 export const MeasurementPanel = ({
   measurements,
   calibration = null,
+  activePerspective = null,
+  heightCrossCheck = null,
   showCalibration = false,
   onToggleShowCalibration,
   onRecalibrate,
@@ -250,7 +258,11 @@ export const MeasurementPanel = ({
                 <span className="text-zinc-600 dark:text-zinc-300 tabular-nums flex-1">
                   {calibration.polyCalibration
                     ? `Lens · ${calibration.realMeters}m (${calibration.polyCalibration.markers.length} pts)`
-                    : `2-Point · ${calibration.realMeters}m`}
+                    : calibration.method === 'height-standing'
+                      ? `Height · ${calibration.realMeters}m${calibration.secondStandingLine ? ' (2-spot)' : ''}`
+                      : calibration.method === 'height-pose'
+                        ? `Height (Est.) · ${calibration.realMeters}m`
+                        : `2-Point · ${calibration.realMeters}m`}
                 </span>
                 {onRecalibrate && (
                   <button
@@ -262,6 +274,31 @@ export const MeasurementPanel = ({
                   </button>
                 )}
               </div>
+              {(activePerspective?.significant || heightCrossCheck) && (
+                <div className="flex flex-wrap items-center gap-1.5 px-3 pb-1.5 text-[9px] font-mono">
+                  {activePerspective?.significant && (
+                    <span className="px-1.5 py-0.5 rounded-sm bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 dark:text-emerald-400">
+                      Yaw ~{activePerspective.depthChangePct.toFixed(0)}%
+                    </span>
+                  )}
+                  {heightCrossCheck && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-sm border ${
+                        heightCrossCheck.status === 'good'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 dark:text-emerald-400'
+                          : heightCrossCheck.status === 'check'
+                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-500 dark:text-amber-400'
+                            : 'bg-red-500/10 border-red-500/30 text-red-500 dark:text-red-400'
+                      }`}
+                      title={`Implied athlete height ${heightCrossCheck.inferredHeightM.toFixed(2)}m vs ${heightCrossCheck.enteredHeightM.toFixed(2)}m`}
+                    >
+                      H {heightCrossCheck.inferredHeightM.toFixed(2)}m (
+                      {heightCrossCheck.diffPct >= 0 ? '+' : ''}
+                      {heightCrossCheck.diffPct.toFixed(0)}%)
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

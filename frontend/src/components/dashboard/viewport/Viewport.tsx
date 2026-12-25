@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo, lazy, Suspense } from 'react';
-import { FilePlayIcon, Clock, Upload, Layers, Box, Pencil, Eye, EyeOff, Zap, Activity, Scaling, ZoomIn, ZoomOut, Hand } from 'lucide-react';
+import { FilePlayIcon, Clock, Upload, Layers, Box, Pencil, Eye, EyeOff, Zap, Activity, Scaling, ZoomIn, ZoomOut, Hand, Camera } from 'lucide-react';
 import { VideoLayer } from './VideoLayer';
 import { ControlPanel } from './ControlPanel';
 import { StageBar } from './StageBar';
@@ -26,6 +26,7 @@ import { usePose } from '../PoseContext';
 import { useUI } from '../UIContext';
 import { useCommands } from '../CommandContext';
 import { useSprintMetrics } from '../useSprintMetrics';
+import { computePoseGroundGuide, analyzePoseBodyScale } from '../sprintMath';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -158,6 +159,36 @@ export const Viewport = () => {
     flipH,
     sprintDirection,
   );
+
+  // ── Pose-derived calibration guides (available even before first calibration) ─
+  const { poseGroundGuide, poseBodyScale } = useMemo(() => {
+    if (
+      !poseEnabled ||
+      poseStatus !== 'ready' ||
+      totalFrames < 2 ||
+      poseFrameW <= 0 ||
+      poseFrameH <= 0
+    ) {
+      return { poseGroundGuide: null, poseBodyScale: null };
+    }
+    const frames = Array.from({ length: totalFrames }, (_, i) => getKeypoints(i));
+    const ar =
+      video.videoMeta?.width && video.videoMeta?.height
+        ? video.videoMeta.width / video.videoMeta.height
+        : poseFrameW / poseFrameH;
+    return {
+      poseGroundGuide: computePoseGroundGuide(frames, poseFrameW, poseFrameH),
+      poseBodyScale: analyzePoseBodyScale(frames, poseFrameW, poseFrameH, ar),
+    };
+  }, [
+    poseEnabled,
+    poseStatus,
+    totalFrames,
+    poseFrameW,
+    poseFrameH,
+    getKeypoints,
+    video.videoMeta,
+  ]);
 
   // ── Sprint markers & contacts ───────────────────────────────────────────
   const sprint = useSprintMarkers({
@@ -942,6 +973,22 @@ export const Viewport = () => {
               onCalibrationComplete={cal.completeCalibration}
               onCancel={cal.cancelCalibration}
               flipH={flipH}
+              poseGroundGuide={poseGroundGuide}
+              poseBodyScale={poseBodyScale}
+              sprintDirection={sprintDirection}
+              onSyncSprintMarkers={(startNorm, endNorm) => {
+                const fw = poseFrameW > 0 ? poseFrameW : video.videoMeta!.width;
+                const fh = poseFrameH > 0 ? poseFrameH : video.videoMeta!.height;
+                const frame = video.currentFrame;
+                setSprintStart({
+                  frame,
+                  site: { x: startNorm.x * fw, y: startNorm.y * fh },
+                });
+                setSprintFinish({
+                  frame,
+                  site: { x: endNorm.x * fw, y: endNorm.y * fh },
+                });
+              }}
             />
 
             {cal.calibration && viewMode !== '3d' && (
@@ -1137,6 +1184,8 @@ export const Viewport = () => {
                 <MeasurementPanel
                   measurements={meas.calibratedMeasurements}
                   calibration={cal.calibration}
+                  activePerspective={sprint.metricsWithMerged?.activePerspective ?? null}
+                  heightCrossCheck={sprint.metricsWithMerged?.heightCrossCheck ?? null}
                   showCalibration={cal.showCalibration}
                   onToggleShowCalibration={cal.toggleShowCalibration}
                   onRecalibrate={cal.startCalibration}
@@ -1167,6 +1216,34 @@ export const Viewport = () => {
               >
                 Upload Video
               </button>
+            </div>
+
+            {/* Best way to record tip card */}
+            <div className="max-w-lg mx-4 px-4 py-3 rounded-sm border border-zinc-800 bg-zinc-950/85 backdrop-blur-sm">
+              <div className="flex items-center gap-1.5 mb-2">
+                <Camera className="h-3 w-3 text-sky-400 shrink-0" />
+                <span className="text-[10px] font-mono uppercase tracking-[0.18em] text-sky-400">
+                  Recording tips for accurate analysis
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1.5 text-[11px] text-zinc-400 leading-snug">
+                <div>
+                  <span className="text-zinc-200 font-medium">1× lens, static tripod:</span>{' '}
+                  Film at 60–240 fps with your standard 1× (or 2×) lens; avoid 0.5× ultra-wide.
+                </div>
+                <div>
+                  <span className="text-zinc-200 font-medium">Side-on, 10–15 m away:</span>{' '}
+                  Slight tilt or angle is OK — Smart 2-Point auto-corrects yaw &amp; slope.
+                </div>
+                <div>
+                  <span className="text-zinc-200 font-medium">Simple reference:</span>{' '}
+                  Use the painted start line + 1 cone in your lane, or hurdle marks (8.50 m / 9.14 m).
+                </div>
+                <div>
+                  <span className="text-zinc-200 font-medium">Zero-cone option:</span>{' '}
+                  Stand tall in your lane for 1 s before or after the rep to calibrate from your height.
+                </div>
+              </div>
             </div>
           </div>
         )}

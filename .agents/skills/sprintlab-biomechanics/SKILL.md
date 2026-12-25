@@ -41,3 +41,8 @@ The backend outputs 2D-only keypoints `[x, y, score, ...]` (`n_kpts × 3` floats
    - Keep `METRIC_NORMS` in `sprintMath.ts` aligned with published sprint limits (`GCT 75–350 ms`, `Flight ≤ 220 ms`, `Swing 250–550 ms`, `Duty 14–45%`, `SL 0.50–2.85 m`, `Stride 1.20–5.50 m`, `SF 2.5–5.8 Hz`, `Peak Speed ≤ 13.0 m/s`, plus `SL × SF ≈ v_CoM` within 20%).
    - Always recompute `asymmetry` (`gct`, `flight`, `swing`, `stepTime`, `stepLength`, `contactLength`) and `sanityWarnings` in `useSprintMarkers.ts` whenever contacts are manually added, edited, or deleted.
    - Whenever adding or changing a UI metric, update `frontend/src/components/dashboard/telemetry/metricCatalog.ts` and the matching anchor in `docs/biomechanics.md`.
+7. **Calibration & Perspective Invariants**:
+   - Always orient track axes (`evalTwoPointMeters`, `evalHeightModeMeters`, `PerspectiveCalibration.axis`) left-to-right (`axis.x >= 0`) regardless of user click order so `useSprintMetrics`'s `xDir = xRel * forwardSign` stays consistent for LTR, RTL, and `flipH`.
+   - Route vertical/height calibrations (`method === 'height-standing' | 'height-pose'` or `lineAngleDeg > 60°`) through `evalHeightModeMeters` along the sloped ground axis, never projecting horizontal displacements onto a vertical line.
+   - Guard projective denominators (`r(u) > 0.35`) and only activate pose-derived camera-yaw perspective (`analyzePoseBodyScale`) when `significant` (`sampleCount >= 10`, `depthChangePct >= 2.5%`, `rSquared >= 0.35`, safe across frame).
+   - Always pass `{ perspective: metrics?.activePerspective, groundTiltDeg: metrics?.groundTiltDeg }` into `buildScaleOps` in `useSprintMarkers.ts` so manual/edited contacts match auto-detected contacts.
