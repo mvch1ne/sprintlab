@@ -1,11 +1,12 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import type { ManualContact, SprintMarker } from '../components/dashboard/viewport/PoseEngine/PoseOverlay';
 import {
+  buildScaleOps,
   recomputeStepMetrics,
   type GroundContactEvent,
-  type ScaleOps,
   type SprintMetrics,
 } from '../components/dashboard/useSprintMetrics';
+import { asymmetryIndex, validateSprintMetrics } from '../components/dashboard/sprintMath';
 import type { CalibrationData } from '../components/dashboard/viewport/CalibrationAndMeasurements/CalibrationOverlay';
 
 export type { ManualContact, SprintMarker };
@@ -19,11 +20,23 @@ export function useSprintMarkers(opts: {
   fps: number;
   calibration: CalibrationData | null;
   poseFrameW: number;
+  poseFrameH?: number;
   sprintStart: SprintMarker | null;
   com?: { frame: number; x: number | null; y: number | null }[];
   flipH?: boolean;
+  sprintDirection?: 'ltr' | 'rtl';
 }) {
-  const { metrics, fps, calibration, poseFrameW, sprintStart, com, flipH = false } = opts;
+  const {
+    metrics,
+    fps,
+    calibration,
+    poseFrameW,
+    poseFrameH = poseFrameW,
+    sprintStart,
+    com,
+    flipH = false,
+    sprintDirection = 'ltr',
+  } = opts;
 
   const [manualContacts, setManualContacts] = useState<ManualContact[]>([]);
   const [deletedContactIds, setDeletedContactIds] = useState<Set<string>>(new Set());
@@ -51,20 +64,8 @@ export function useSprintMarkers(opts: {
       return autoEvents;
     }
 
-    const scaleOps: ScaleOps =
-      calibration && poseFrameW > 0
-        ? {
-            h: (dx: number) =>
-              ((Math.abs(dx) / poseFrameW) * calibration.aspectRatio) /
-              calibration.pixelsPerMeter,
-            hSigned: (dx: number) =>
-              ((dx / poseFrameW) * calibration.aspectRatio) /
-              calibration.pixelsPerMeter,
-            xy: (dx: number, dy: number) =>
-              ((Math.hypot(dx, dy) / poseFrameW) * calibration.aspectRatio) /
-              calibration.pixelsPerMeter,
-          }
-        : null;
+    const scaleOps = buildScaleOps(calibration, poseFrameW, poseFrameH);
+    const forwardSign = (sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1);
 
     const contactDurationFrames = Math.max(1, Math.round(0.08 * fps));
     const manualEvents: GroundContactEvent[] = manualContacts.map((m) => {
@@ -76,7 +77,7 @@ export function useSprintMarkers(opts: {
         : { x: 0, y: 0 };
       const comDistance: number | null =
         hasCom && scaleOps
-          ? scaleOps.hSigned((m.contactSite.x - comPt.x!) * (flipH ? -1 : 1))
+          ? scaleOps.hSigned((m.contactSite.x - comPt.x!) * forwardSign)
           : null;
       return {
         id: m.id,
@@ -101,13 +102,25 @@ export function useSprintMarkers(opts: {
       sprintStart?.site.x ?? null,
       metrics?.comSeries?.xNormalized,
     );
-  }, [metrics, manualContacts, deletedContactIds, fps, calibration, poseFrameW, sprintStart, com, flipH]);
+  }, [
+    metrics,
+    manualContacts,
+    deletedContactIds,
+    fps,
+    calibration,
+    poseFrameW,
+    poseFrameH,
+    sprintStart,
+    com,
+    flipH,
+    sprintDirection,
+  ]);
 
   useEffect(() => {
     mergedContactsRef.current = mergedContacts;
   }, [mergedContacts]);
 
-  // Metrics with merged contacts
+  // Metrics with merged contacts (recomputing averages, asymmetry, and sanity warnings)
   const metricsWithMerged = useMemo(() => {
     if (!metrics) return null;
     if (
@@ -120,10 +133,52 @@ export function useSprintMarkers(opts: {
     const gc = mergedContacts;
     const _avg = (arr: number[]) =>
       arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+    const sideAvg = (arr: number[]) => (arr.length ? _avg(arr) : null);
+
+    const nonTrunc = gc.filter((c) => !c.truncated);
+    const gctSrc = nonTrunc.length > 0 ? nonTrunc : gc;
+
+    const lC = gc.filter((c) => c.foot === 'left');
+    const rC = gc.filter((c) => c.foot === 'right');
+    const lGct = (lC.filter((c) => !c.truncated).length > 0
+      ? lC.filter((c) => !c.truncated)
+      : lC
+    ).map((c) => c.contactTime);
+    const rGct = (rC.filter((c) => !c.truncated).length > 0
+      ? rC.filter((c) => !c.truncated)
+      : rC
+    ).map((c) => c.contactTime);
+
+    const asymmetry = {
+      ...metrics.asymmetry,
+      gct: asymmetryIndex(sideAvg(lGct), sideAvg(rGct)),
+      flight: asymmetryIndex(
+        sideAvg(lC.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
+        sideAvg(rC.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
+      ),
+      stepLength: asymmetryIndex(
+        sideAvg(lC.flatMap((c) => (c.stepLength !== null ? [c.stepLength] : []))),
+        sideAvg(rC.flatMap((c) => (c.stepLength !== null ? [c.stepLength] : []))),
+      ),
+      contactLength: asymmetryIndex(
+        sideAvg(lC.flatMap((c) => (c.contactLength != null ? [c.contactLength] : []))),
+        sideAvg(rC.flatMap((c) => (c.contactLength != null ? [c.contactLength] : []))),
+      ),
+    };
+
+    const sanityWarnings = validateSprintMetrics({
+      contacts: gc,
+      comSpeed: metrics.comSeries.speed,
+      fps,
+      calibrated: !!calibration,
+    });
+
     return {
       ...metrics,
       groundContacts: gc,
-      avgContactTime: _avg(gc.map((c) => c.contactTime)),
+      asymmetry,
+      sanityWarnings,
+      avgContactTime: _avg(gctSrc.map((c) => c.contactTime)),
       avgFlightTime: _avg(gc.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
       avgStepLength: (() => {
         const sl = gc.flatMap((c) => (c.stepLength !== null ? [c.stepLength] : []));
@@ -138,7 +193,15 @@ export function useSprintMarkers(opts: {
         return cd.length ? _avg(cd) : null;
       })(),
     };
-  }, [metrics, manualContacts.length, deletedContactIds.size, sprintStart, mergedContacts]);
+  }, [
+    metrics,
+    manualContacts.length,
+    deletedContactIds.size,
+    sprintStart,
+    mergedContacts,
+    fps,
+    calibration,
+  ]);
 
   // Stable delete handler
   const deleteContact = useCallback((id: string) => {

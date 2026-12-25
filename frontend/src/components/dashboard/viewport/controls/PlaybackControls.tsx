@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import {
   Play,
   Pause,
@@ -31,6 +31,9 @@ const SPEED_LABELS: Record<number, string> = {
 };
 const speedLabel = (s: number) => SPEED_LABELS[s] ?? `${s}\u00d7`;
 
+const HOLD_DELAY_MS = 150;
+const HOLD_SCRUB_FPS = 18;
+
 interface PlaybackControlsProps {
   currentFrame: number;
   totalFrames: number;
@@ -53,12 +56,85 @@ export function PlaybackControls({
   setPlaybackRate,
   onSeekToFrame,
 }: PlaybackControlsProps) {
+  const frameRef = useRef(currentFrame);
+  const totalRef = useRef(totalFrames);
+  const seekRef = useRef(onSeekToFrame);
+  const setPlayingRef = useRef(setIsPlaying);
+
+  useEffect(() => {
+    frameRef.current = currentFrame;
+    totalRef.current = totalFrames;
+    seekRef.current = onSeekToFrame;
+    setPlayingRef.current = setIsPlaying;
+  }, [currentFrame, totalFrames, onSeekToFrame, setIsPlaying]);
+
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrubRafRef = useRef<number | null>(null);
+  const didHoldScrubRef = useRef(false);
+
+  const stopHold = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (scrubRafRef.current !== null) {
+      cancelAnimationFrame(scrubRafRef.current);
+      scrubRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => stopHold, [stopHold]);
+
+  const startHold = useCallback(
+    (dir: -1 | 1) => {
+      stopHold();
+      didHoldScrubRef.current = false;
+      setPlayingRef.current(false);
+
+      holdTimerRef.current = setTimeout(() => {
+        holdTimerRef.current = null;
+        didHoldScrubRef.current = true;
+        let lastNow = performance.now();
+        let accum = 0;
+        const loop = (now: number) => {
+          const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
+          lastNow = now;
+          accum += dt * HOLD_SCRUB_FPS;
+          const steps = Math.floor(accum);
+          if (steps > 0) {
+            accum -= steps;
+            const maxF = Math.max(0, totalRef.current - 1);
+            const next = Math.max(
+              0,
+              Math.min(maxF, frameRef.current + dir * steps),
+            );
+            if (next !== frameRef.current) {
+              frameRef.current = next;
+              seekRef.current(next);
+            }
+          }
+          scrubRafRef.current = requestAnimationFrame(loop);
+        };
+        scrubRafRef.current = requestAnimationFrame(loop);
+      }, HOLD_DELAY_MS);
+    },
+    [stopHold],
+  );
+
   const stepForward = useCallback(() => {
+    if (didHoldScrubRef.current) {
+      didHoldScrubRef.current = false;
+      return;
+    }
     setIsPlaying(false);
     onSeekToFrame(Math.min(currentFrame + 1, totalFrames - 1));
   }, [currentFrame, totalFrames, onSeekToFrame, setIsPlaying]);
 
   const stepBack = useCallback(() => {
+    if (didHoldScrubRef.current) {
+      didHoldScrubRef.current = false;
+      return;
+    }
     setIsPlaying(false);
     onSeekToFrame(Math.max(currentFrame - 1, 0));
   }, [currentFrame, onSeekToFrame, setIsPlaying]);
@@ -79,7 +155,11 @@ export function PlaybackControls({
       </IconBtn>
       <IconBtn
         onClick={stepBack}
-        tooltip="Step back (\u2190)"
+        onPointerDown={() => startHold(-1)}
+        onPointerUp={stopHold}
+        onPointerLeave={stopHold}
+        onPointerCancel={stopHold}
+        tooltip="Step back (\u2190, hold to scrub)"
         disabled={currentFrame === 0}
       >
         <SkipBack size={14} />
@@ -111,7 +191,11 @@ export function PlaybackControls({
 
       <IconBtn
         onClick={stepForward}
-        tooltip="Step forward (\u2192)"
+        onPointerDown={() => startHold(1)}
+        onPointerUp={stopHold}
+        onPointerLeave={stopHold}
+        onPointerCancel={stopHold}
+        tooltip="Step forward (\u2192, hold to scrub)"
         disabled={currentFrame === totalFrames - 1}
       >
         <SkipForward size={14} />

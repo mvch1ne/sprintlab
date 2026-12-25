@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useCallback,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -14,8 +15,7 @@ export type StatusSegment = {
   pulse?: boolean;
 };
 
-interface StatusContextValue {
-  segments: StatusSegment[];
+interface StatusActionsValue {
   set: (
     id: string,
     label: string,
@@ -25,8 +25,8 @@ interface StatusContextValue {
   clear: (id: string) => void;
 }
 
-const StatusContext = createContext<StatusContextValue>({
-  segments: [],
+const StatusStateContext = createContext<StatusSegment[]>([]);
+const StatusActionsContext = createContext<StatusActionsValue>({
   set: () => {},
   clear: () => {},
 });
@@ -58,11 +58,23 @@ export const StatusProvider = ({ children }: { children: React.ReactNode }) => {
     setSegments((prev) => prev.filter((s) => s.id !== id));
   }, []);
 
+  const actions = useMemo(() => ({ set, clear }), [set, clear]);
+
   return (
-    <StatusContext.Provider value={{ segments, set, clear }}>
-      {children}
-    </StatusContext.Provider>
+    <StatusActionsContext.Provider value={actions}>
+      <StatusStateContext.Provider value={segments}>
+        {children}
+      </StatusStateContext.Provider>
+    </StatusActionsContext.Provider>
   );
 };
 
-export const useStatus = () => useContext(StatusContext);
+/** Subscribe to status segments (re-renders on every status update — StatusBar only). */
+export const useStatus = () => {
+  const segments = useContext(StatusStateContext);
+  const actions = useContext(StatusActionsContext);
+  return { segments, ...actions };
+};
+
+/** Stable status writers — never re-renders callers when status segments update. */
+export const useStatusActions = () => useContext(StatusActionsContext);

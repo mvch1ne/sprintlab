@@ -18,6 +18,8 @@ cv2_mod.CAP_PROP_FRAME_WIDTH = 3
 cv2_mod.CAP_PROP_FRAME_HEIGHT = 4
 cv2_mod.CAP_PROP_FRAME_COUNT = 7
 cv2_mod.INTER_LINEAR = 1
+cv2_mod.INTER_AREA = 3
+cv2_mod.IMWRITE_JPEG_QUALITY = 1
 
 
 def _fake_resize(img, dsize, interpolation=1):
@@ -30,8 +32,15 @@ def _fake_warp_affine(img, M, dsize, flags=1):
     return np.zeros((h, w, 3), dtype=img.dtype)
 
 
+def _fake_imencode(ext, img, params=None):
+    # Minimal deterministic bytes mimicking a JPEG frame
+    payload = np.frombuffer(b"\xff\xd8\xff\xd9", dtype=np.uint8)
+    return True, payload
+
+
 cv2_mod.resize = _fake_resize
 cv2_mod.warpAffine = _fake_warp_affine
+cv2_mod.imencode = _fake_imencode
 
 
 class _FakeCap:

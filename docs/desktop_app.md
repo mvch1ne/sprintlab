@@ -40,18 +40,26 @@ The splash screen updates in real time as startup progresses:
 
 If the backend fails to start the app still opens — errors will appear in the UI when you try to run pose analysis.
 
-> **Why does startup take so long?** On first launch the backend loads two ONNX models into memory before the FastAPI server starts accepting requests. On a typical machine this takes 30–90 seconds. Subsequent launches are faster once the models are cached.
+> **Why does first launch take a few seconds?** On first launch the backend downloads the ONNX weights for the default `accurate` preset (`YOLOX-tiny` + `RTMPose-X` Halpe-26) into `~/.cache/rtmlib` and warms up the GPU/CPU session. Subsequent launches typically become ready in 2–5 seconds.
 
 ---
 
 ## Running in Development
 
-The splash screen and backend auto-start are skipped in dev mode. Run them manually:
+### One-Click Launch (Recommended)
+
+Start the Python backend, Vite dev server, and Electron together — closing the window shuts down all processes automatically:
+
+- **Windows:** Double-click `start.bat` in the project root
+- **macOS / Linux:** Run `./start.sh`
+- **CLI:** `npm start` (desktop app) or `npm run start:web` (browser)
+
+### Manual Mode
 
 ```bash
 # Terminal 1 — Python backend
 cd backend
-uvicorn server:app --port 8000 --reload
+uvicorn server:app --host 127.0.0.1 --port 8000 --reload
 
 # Terminal 2 — Electron + Vite
 npm install        # root (first time only)
@@ -187,24 +195,23 @@ FFmpeg runs entirely in the renderer process (no server involvement). The WASM f
 
 **In the browser (web / dev mode):** the page loads from `http://localhost:5173` (a real origin). Files are fetched from the unpkg CDN via `toBlobURL` — the standard approach.
 
-### Sandbox
+### Sandbox & Security
 
-Electron 20+ defaults `sandbox: true` for renderer processes. Sandboxed preload scripts can only `require` a limited set of modules (`electron`, `events`, `timers`, `url`, `path`). The SprintLab preload uses `fs` (for `readResourceFile`), so the main window sets `sandbox: false` in `webPreferences`. Without this, `require('fs')` crashes the preload script, `window.electronAPI` is never created, and IPC-dependent features (like the fullscreen exit button) silently break.
+The main window enables Electron's full security defaults (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`). The preload script (`electron/preload.js`) only imports `contextBridge` and `ipcRenderer` from `electron` and exposes a minimal fullscreen API. The local static server validates decoded request paths against `resolvedRoot` to prevent path traversal, and on Windows `before-quit` terminates the backend process tree with `taskkill /pid <pid> /T /F`.
 
 ### IPC Channels
 
 | Channel | Direction | Purpose |
-|---------|-----------|---------|
+|---|---|---|
 | `fullscreen-change` | main → renderer | Notifies renderer when fullscreen state changes |
 | `exit-fullscreen` | renderer → main | Requests the window to exit fullscreen |
 
 ### Preload API (`window.electronAPI`)
 
 | Method | Type | Purpose |
-|--------|------|---------|
-| `onFullscreenChange(cb)` | event | Fires when window enters or exits fullscreen |
+|---|---|---|
+| `onFullscreenChange(cb)` | event | Subscribes to fullscreen state changes; returns an unsubscribe function |
 | `exitFullscreen()` | call | Tells main process to exit fullscreen |
-| `readResourceFile(path)` | call | Reads a file from `resources/` via Node.js `fs`, returns `ArrayBuffer` — available for any resource file outside the asar |
 
 ---
 
@@ -232,21 +239,15 @@ The backend binary started but didn't respond to the health check within 120 sec
    ```
    The terminal will show the startup output and any errors. A healthy startup looks like:
    ```
-   Hello
-   load ...\yolox_m_8xb8-300e_humanart-c2c7a14a.onnx with onnxruntime backend
-   load ...\rtmw3d-x_8xb64_cocktail14-384x288-b0a0eab7_20240626.onnx with onnxruntime backend
-   ✅ Wholebody3d ready
-   INFO:     Started server process [...]
-   INFO:     Uvicorn running on http://0.0.0.0:8000
+   INFO sprintlab: Initialising PoseEngine (preset=accurate)...
+   INFO sprintlab.pose: Selected DirectML GPU adapter 1: NVIDIA GeForce RTX 4060 Laptop GPU (7.8 GB VRAM)
+   INFO sprintlab.pose: Loaded detector yolox_tiny_8xb8-300e_humanart-6f3252f9.onnx on dml (DmlExecutionProvider)
+   INFO sprintlab.pose: Loaded pose model rtmpose-x_simcc-body7_pt-body7-halpe26_700e-384x288-7fb6e239_20230606.onnx on dml (DmlExecutionProvider), batch_size=8, layout=halpe26
+   INFO sprintlab: PoseEngine ready (preset=accurate, device=dml, provider=DmlExecutionProvider)
+   INFO:     Uvicorn running on http://127.0.0.1:8000
    ```
 
-2. **If the binary exits immediately after "Wholebody3d ready"** — `server.py` is missing the `uvicorn.run()` entrypoint. Ensure the bottom of `server.py` contains:
-   ```python
-   if __name__ == "__main__":
-       import uvicorn
-       uvicorn.run(app, host="0.0.0.0", port=8000)
-   ```
-   Then rebuild the backend binary and repackage the app.
+2. **If the binary exits immediately after `PoseEngine ready`** — `server.py` is missing the `uvicorn.run()` entrypoint under `if __name__ == "__main__":`. Ensure it is present, then rebuild the backend binary and repackage the app.
 
 3. **If antivirus blocks it** — Windows Defender or other AV software may silently kill PyInstaller binaries. Add an exclusion for the install directory or sign the binary.
 
@@ -269,14 +270,4 @@ copy frontend\node_modules\@ffmpeg\core\dist\esm\ffmpeg-core.js frontend\public\
 
 ### Fullscreen exit button doesn't appear
 
-The "Exit Fullscreen · F11" button in the header relies on `window.electronAPI`, which is created by the preload script. If the preload crashes, the API is never exposed and the button silently doesn't render.
-
-**Most likely cause:** `sandbox` is not set to `false` in the main window's `webPreferences`. Electron 20+ defaults sandbox to `true`, which blocks `require('fs')` in the preload — crashing it before `contextBridge.exposeInMainWorld` runs. Ensure `electron/main.js` has:
-```js
-webPreferences: {
-  preload: path.join(__dirname, 'preload.js'),
-  contextIsolation: true,
-  nodeIntegration: false,
-  sandbox: false,
-}
-```
+The "Exit Fullscreen · F11" button in the header relies on `window.electronAPI`, which is exposed by `electron/preload.js` via `contextBridge.exposeInMainWorld`. Verify `preload` points to `electron/preload.js` in `electron/main.js` and that no preload errors appear in DevTools.

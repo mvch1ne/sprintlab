@@ -46,8 +46,14 @@ export function CoMTab({
 }) {
   const n = comSeries.x.length;
   const f = Math.min(frame, n - 1);
-  const { step } = downsampleSeries(comSeries.x, 100);
-  const spark = (arr: number[]) => downsampleSeries(arr, 100).data;
+  const { step } = useMemo(
+    () => downsampleSeries(comSeries.x, 100),
+    [comSeries.x],
+  );
+  const spark = useCallback(
+    (arr: number[]) => downsampleSeries(arr, 100).data,
+    [],
+  );
   const pct = n > 1 ? (f / (n - 1)) * 100 : 0;
   const color = '#a78bfa';
 

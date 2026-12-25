@@ -32,6 +32,9 @@ This separation means the math is independently testable. See [Testing](/testing
 | `analyzeSprintSegment` | `(t, xNorm, xStart, xFinish, noiseStd?) → SprintSegmentAnalysis \| null` | Monotonic pre-filter → smoothing spline → integral check & constraint |
 | `computeForceVelocityProfile` | `(steps, massKg, heightM) → ForceVelocityProfile \| null` | Video-derived Samozino/Morin F-V profile |
 | `asymmetryIndex` | `(left, right) → number \| null` | Bilateral Asymmetry Index (ASI %) |
+| `repairLegCrossovers` | `(leftPts, rightPts, maxJumpPx?) → { left, right, ... }` | 1-frame left/right leg-crossover swap & spike repair |
+| `fitSlopedGroundLine` | `(points) → { a, b, tiltDeg } \| null` | 8-iteration asymmetric-Huber IRLS track floor fit |
+| `validateSprintMetrics` | `({ contacts, comSpeed, fps, calibrated }) → SanityWarning[]` | Biomechanical norm & `SL × SF ≈ v_CoM` sanity checks |
 
 See the [Math Reference](/math) for the equations behind each function.
 
@@ -76,22 +79,13 @@ Returns `null` if:
 
 ### Computation sequence
 
-1. **Build point arrays** — for each of the 17 relevant landmark indices, `col(idx)` maps across all frames, applying the `score ≥ 0.35` threshold and returning `P2 | null` per frame
-
-2. **CoM** — midpoint of left and right hip arrays
-
-3. **Scale operations** — if calibration + frame dimensions are available, creates a `ScaleOps` object with `h`, `hSigned`, and `xy` converters from pixels to metres
-
-4. **Ground contacts** — `detectContacts` is called separately for left and right foot, then merged and sorted by frame
-
-5. **Angular helpers** — three inner lambdas are defined over the closed-over `ar`, `fw`, `fh`:
-   - `jA(a, b, c)` — calls `angleDeg` per frame (joint angles)
-   - `sA(from, to)` — calls `segAngleDeg` per frame (thigh)
-   - `iA(from, to)` — calls `segInclineDeg` per frame (torso, shin)
-
-6. **`buildSeries` calls** — every joint and segment gets a `JointTimeSeries` by calling `buildSeries` on the per-frame angle array
-
-7. **CoM series** — horizontal position, speed, acceleration, and cumulative distance computed inline
+1. **Extract & repair landmarks** — `col(idx)` applies the `score ≥ 0.35` threshold across all frames; `repairLegCrossovers` fixes 1-frame left/right swaps and isolated glitches on knees, ankles, toes, small toes, and heels.
+2. **Segmental CoM & anatomical trunk** — `computeSegmentalCoM` computes 12-segment de Leva/Dempster CoM (hip-midpoint fallback); `torso` uses `hipMid → shoulderMid` (`com → nose` fallback).
+3. **Scale operations (`buildScaleOps`)** — shared with `useSprintMarkers.ts`; supports both uniform 2-Point scaling and Multi-Point `evalPolyMeters` lens calibration.
+4. **CoM trajectory** — Kalman+RTS smoothing → direction normalization (honouring both `sprintDirection` and `flipH`) → `monotonicPrefilter` → Reinsch `smoothingSpline1D` for speed & signed acceleration.
+5. **Ground contacts** — fits one shared sloped ground line (`fitSlopedGroundLine`) across low-velocity foot candidates from both feet, runs dual-cue `detectContacts` (height above sloped floor + foot-velocity pinning + FPS-adaptive gap fill + Catmull-Rom sub-frame crossing + median stance `contactSite`), then merges chronologically via `recomputeStepMetrics` (suppressing bogus block-start double-support and missed-contralateral step metrics, and excluding clip-edge `truncated` steps from GCT averages).
+6. **Angular time series** — `buildSeries` runs Kalman+RTS + FPS-adaptive cubic Savitzky-Golay for every joint and segment.
+7. **Sanity validation** — `validateSprintMetrics` checks every per-step and aggregate metric against `METRIC_NORMS` and cross-checks `SL × SF ≈ v_CoM`.
 
 ### `detectContacts`
 

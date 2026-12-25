@@ -10,12 +10,23 @@ Thank you for your interest in contributing. SprintLab is a solo project born ou
 
 ## Development Setup
 
+### One-Click Launch
+
+From the project root:
+
+```bash
+npm start          # Backend + Frontend + Electron desktop app (or double-click start.bat / ./start.sh)
+npm run start:web  # Backend + Frontend in browser
+```
+
 ### Frontend
 
 ```bash
 cd frontend
 npm install
 npm run dev        # starts at http://localhost:5173
+npx tsc -b --noEmit
+npm run lint
 npm test           # run tests once
 npm run test:watch # watch mode during development
 ```
@@ -25,11 +36,16 @@ npm run test:watch # watch mode during development
 ```bash
 cd backend
 pip install -r requirements.txt
-uvicorn server:app --reload   # starts at http://localhost:8000
-python -m pytest              # run tests
+pip install -r requirements-dev.txt
+uvicorn server:app --host 127.0.0.1 --port 8000 --reload
+python -m pytest -v
 ```
 
-The first backend startup downloads ONNX model weights — this can take a few minutes depending on your connection.
+The first backend startup downloads ONNX model weights for the default `accurate` preset into `~/.cache/rtmlib`.
+
+### Antigravity Workspace Customizations
+
+This repository includes workspace rules in [`AGENTS.md`](./AGENTS.md) and reusable runbooks in `.agents/skills/` (`sprintlab-verify`, `sprintlab-biomechanics`, `sprintlab-release`). Keep these updated when changing architectural invariants or verification steps.
 
 ## How to Contribute
 
@@ -55,10 +71,10 @@ Use the **Feature Request** issue template. Describe the problem you are trying 
 
 2. Make your changes. If you are touching the metrics engine, add or update tests in `frontend/src/components/dashboard/__tests__/`.
 
-3. Run the full test suite before opening the PR:
+3. Run the full verification suite before opening the PR:
    ```bash
-   cd frontend && npm test
-   cd backend && python -m pytest
+   cd frontend && npx tsc -b --noEmit && npm run lint && npm test
+   cd backend && python -m pytest -v
    ```
 
 4. Keep commits focused and write clear commit messages. One logical change per commit is easier to review than a large sweep across unrelated files.

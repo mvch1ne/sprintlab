@@ -10,11 +10,11 @@ SprintLab is split into two independent processes — a React single-page app in
 │                                                                  │
 │  ┌───────────────────────────────────────┐  ┌───────────────┐   │
 │  │  Viewport (orchestrator)              │  │  VideoContext  │   │
-│  │  ┌──────────────────────────────────┐ │  │  shared state │   │
-│  │  │ useVideoPlayback · useZoomPan    │ │  │  + metrics    │   │
-│  │  │ useCalibration · useMeasurements │ │  └──────┬────────┘   │
-│  │  │ useSprintMarkers · useCoM        │ │         │            │
-│  │  │ useTrimCrop                      │ │         │            │
+│  │  ┌──────────────────────────────────┐ │  │  + FrameCtx    │   │
+│  │  │ useVideoPlayback · useFrameBuffer│ │  │  (split)       │   │
+│  │  │ useZoomPan · useCalibration      │ │  └──────┬────────┘   │
+│  │  │ useMeasurements · useSprintMarkers│ │         │            │
+│  │  │ useCoM · useTrimCrop             │ │         │            │
 │  │  └──────────────────────────────────┘ │         │            │
 │  └───────────────┬───────────────────────┘         │            │
 │                  │                                  │            │
@@ -27,71 +27,71 @@ SprintLab is split into two independent processes — a React single-page app in
 │       useSprintMetrics (hook)                                    │
 │            sprintMath.ts (pure)                                  │
 │                  │                                               │
-│       POST /infer/video  ←→  SSE stream                         │
+│   POST /video/frames (SLFB)  ·  POST /infer/video (SSE)         │
 └──────────────────┼───────────────────────────────────────────────┘
                    │
 ┌──────────────────▼───────────────────────────────────────────────┐
-│  Backend (FastAPI, localhost:8000)                                │
+│  Backend (FastAPI, 127.0.0.1:8000)                               │
 │                                                                  │
-│  GET  /health          readiness probe                           │
-│  POST /infer/video     SSE: progress events + result             │
+│  GET  /health          readiness, GPU device & model presets     │
+│  POST /video/frames    SLFB v1 OpenCV JPEG frame-buffer pack     │
+│  POST /infer/video     SSE: tracking/pose progress + 2D result   │
 │                                                                  │
-│  OpenCV → frame extraction                                       │
-│  RTMLib Wholebody3d → 133 keypoints per frame                    │
-│  ONNX Runtime → CPU inference                                    │
+│  OpenCV → sparse keyframe detection + global athlete tracking    │
+│  Batched 2D RTMPose (Halpe-26 → 23 kpts | RTMW-L → 133 kpts)     │
+│  ONNX Runtime → GPU (DirectML / CUDA / CoreML) or tuned CPU      │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
 ## Data Flow
 
-### 1. Upload → Inference
+### 1. Frame Buffer & Pose Inference
 
-The user uploads a video. The frontend reads it as a `Blob` and POSTs it to `POST /infer/video`. The backend opens the file with OpenCV and runs every frame through RTMLib's Wholebody3d model.
+When a video is loaded, the frontend asynchronously requests `POST /video/frames`. For clips up to `1,200` frames, OpenCV decodes exact sequential frames `0..N-1` and returns a compact binary JPEG pack (`SLFB` v1). The frontend stores it in `VideoFrameBuffer` (`frontend/src/lib/frameBuffer.ts`) with a 200-frame GPU `ImageBitmap` LRU cache so playback at any speed (`1/16×`–`4×`) and hold-to-scrub seeking paint video + skeleton synchronously in ~0.05 ms with zero `<video>` seek stalls or clock drift. Longer clips fall back seamlessly to `<video>` with `requestVideoFrameCallback` (`metadata.mediaTime`).
+
+When pose analysis is enabled, the frontend POSTs the video blob to `POST /infer/video?preset=accurate` (`fast`, `accurate`, or `wholebody`). The backend runs a two-pass pipeline: sparse keyframe global primary-athlete tracking followed by batched 2D RTMPose inference on GPU (DirectML / CUDA / CoreML) or tuned CPU.
 
 Two SSE event types are emitted:
 
-| Event type | When             | Payload                                                            |
-| ---------- | ---------------- | ------------------------------------------------------------------ |
-| `progress` | After each frame | `{ frame, total, pct, fps, elapsed, eta }`                         |
-| `result`   | Once, at the end | `{ fps, frame_width, frame_height, total_frames, n_kpts, frames }` |
-
-The frontend shows the `progress` events in a status bar. When the `result` event arrives, keypoints are stored in a `Map<frameIdx, Keypoint[]>` inside `VideoContext`.
+| Event type | When | Payload |
+| --- | --- | --- |
+| `progress` | Throttled (~12 Hz) | `{ phase, frame, total, pct, fps, elapsed, eta }` |
+| `result` | Once, at the end | `{ fps, frame_width, frame_height, total_frames, n_kpts, preset, device, frames }` |
 
 ### 2. Keypoint Wire Format
 
-Each entry in `result.frames` is a flat `number[]` of length `n_kpts × 6`:
+Each entry in `result.frames` is a flat 2D-only `number[]` of length `n_kpts × 3`:
 
 ```
-[ x0, y0, s0,  x1, y1, s1,  ...  xN, yN, sN,   ← 2D coords + score (n_kpts × 3)
-  x0, y0, z0,  x1, y1, z1,  ...  xN, yN, zN ]   ← 3D coords (n_kpts × 3)
+[ x0, y0, s0,  x1, y1, s1,  ...  xN, yN, sN ]   ← 2D coords + confidence score
 ```
 
-The frontend splits at index `n_kpts × 3` to recover 2D and 3D arrays separately. SprintLab currently uses only the 2D keypoints for all metric computation.
+`n_kpts` is `23` for `fast`/`accurate` (Halpe-26 body+feet remapped to canonical COCO indices `0–22`) or `133` for `wholebody` (RTMW-L 2D).
 
 ### 3. Metrics Computation
 
-Once inference finishes, the `useSprintMetrics` hook runs a single `useMemo` pass over all frames. The hook:
+Once inference finishes, `useSprintMetrics` runs a single `useMemo` pass over all frames:
 
-1. Extracts per-landmark point arrays using a confidence threshold (`score ≥ 0.35`)
-2. Detects ground contact windows for both feet
-3. Computes interior joint angles, segment inclinations, and thigh angles for every frame
-4. Applies box smoothing and central-difference differentiation to produce velocity and acceleration series
-5. Builds the CoM trajectory and integrates speed to get cumulative distance
+1. Extracts per-landmark point arrays (`score ≥ 0.35`) and repairs 1-frame left/right leg-crossover swaps and isolated glitch spikes (`repairLegCrossovers`)
+2. Fits a shared sloped ground-plane line `y_ground(x) = a + b·x` across low-velocity stance candidates and detects ground contacts with dual-cue height + foot-velocity pinning and Catmull-Rom sub-frame crossing
+3. Computes interior joint angles, anatomical trunk (`hipMid → shoulderMid`), thigh, and shin inclinations using Kalman+RTS occlusion smoothing and FPS-adaptive Savitzky-Golay differentiation
+4. Builds the 12-segment de Leva/Dempster CoM trajectory with monotonic pre-filtering and a Reinsch cubic smoothing spline
+5. Runs `validateSprintMetrics` to flag out-of-range metrics, missed contralateral steps, and `SL × SF ≈ v_CoM` discrepancies
 
 All pure math lives in [`sprintMath.ts`](/frontend/metrics#sprintmathts) — framework-free TypeScript with no React dependencies.
 
 ### 4. Rendering
 
-The Viewport renders multiple canvas overlays stacked on top of the video element:
+All overlays share unified `object-fit: contain` + zoom/pan/flip coordinate transforms via `frontend/src/lib/viewportCoords.ts`. `PoseOverlay` renders **outside** the CSS zoom/pan/flip wrapper so labels stay crisp and right-side-up under `flipH` and 8× zoom, and only resizes its canvas backing store when dimensions actually change.
 
-| Overlay              | Purpose                                                  |
-| -------------------- | -------------------------------------------------------- |
-| `PoseOverlay`        | Draws the 133-keypoint skeleton on each frame            |
-| `CalibrationOverlay` | Interactive line-drawing tool for pixel-to-metre scaling |
-| `MeasurementOverlay` | Freehand distance and angle measurements                 |
-| `CropOverlay`        | Box selection for video crop                             |
+| Overlay | Purpose |
+| --- | --- |
+| `PoseOverlay` | Draws the 23- or 133-keypoint skeleton, contacts, markers, and CoM |
+| `CalibrationOverlay` | 2-Point or Multi-Point (polynomial lens) pixel-to-metre calibration |
+| `MeasurementOverlay` | Freehand distance and angle measurements |
+| `CropOverlay` | Box selection for video crop |
 
-The Telemetry panel is a thin tab shell that reads from `VideoContext` and delegates rendering to sub-components (`ContactsTab`, `CoMTab`, `JointRow`, `Sparkline`). A playhead drawn inside each sparkline tracks the current video frame.
+`Dashboard` and `Viewport` are wrapped in `ErrorBoundary` for graceful crash recovery.
 
 ### Timeline
 
@@ -147,16 +147,9 @@ Manages the workflow stage and cross-component UI state:
 - `completion` — per-stage boolean flags derived from live state
 - `hasVideo` — whether a video file has been loaded (gates stage accessibility)
 
-### `VideoContext`
+### `VideoContext` & `VideoFrameContext`
 
-The central data store. Holds:
-
-- Video metadata (fps, total frames, frame dimensions)
-- Current frame index
-- Calibration data (`pixelsPerMeter`, `aspectRatio`)
-- Computed `SprintMetrics` (output of `useSprintMetrics`)
-- Ground contact events (detected + manually added)
-- Sprint markers (start frame, finish frame, mode)
+`VideoContext` holds video metadata, calibration, computed `SprintMetrics`, ground contacts, and sprint markers. High-frequency `currentFrame` updates are split into `VideoFrameContext` / `VideoFrameSetterContext` (`useCurrentFrame`, `useSetCurrentFrame`) so per-frame ticks do not re-render consumers that only read metadata. Similarly, `StatusContext` is split into `StatusStateContext` (`StatusBar`) and `StatusActionsContext` (`useStatusActions` in `Viewport`) so updating the status bar timecode never re-renders `Viewport`.
 
 ### `PoseContext`
 
@@ -214,4 +207,4 @@ All biomechanics computation is extracted into `sprintMath.ts` — a file with z
 
 ### Confidence thresholding
 
-Keypoints with a score below `0.35` are treated as `null`. Null gaps in time series are forward-filled then backward-filled before smoothing, so a briefly occluded joint doesn't break the derivative chain.
+Keypoints with a score below `0.35` are treated as `null`. Null gaps in time series are smoothed through with a confidence-weighted constant-velocity Kalman filter + RTS backward smoother (`kalmanSmooth1D`) before FPS-adaptive Savitzky-Golay differentiation, avoiding freeze-snap artefacts during occlusion.

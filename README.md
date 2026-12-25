@@ -47,10 +47,11 @@ A pre-built Windows installer is available on the [**Releases page**](https://gi
 ## Features
 
 - **AI Pose Estimation** — Hardware-accelerated 2D pose estimation via ONNX Runtime (DirectML GPU on Windows, CUDA, CoreML on macOS, or tuned multi-threaded CPU) with global primary-athlete tracking and batched RTMPose SimCC inference. Choose between **Fast** (RTMPose-M Halpe-26, 23 body+feet kpts), **Accurate** (RTMPose-X Halpe-26, 23 high-res body+feet kpts, default), and **Wholebody** (RTMW-L 2D, 133 kpts incl. hands), streamed over Server-Sent Events
-- **Ground Contact Detection** — Automatic detection of foot touchdown and liftoff events, with contact time, flight time, and step frequency computed per stride. Contacts are editable and can also be placed manually
-- **Joint Angle Tracking** — Per-frame interior angles for hip, knee, ankle, shoulder, elbow, and wrist on both sides, plus segment inclinations for torso, thigh, and shin — all smoothed and differentiated to give angular velocity and acceleration
-- **Center of Mass Trajectory** — Hip-midpoint displacement, horizontal speed, acceleration, and cumulative distance travelled, all in real-world metres once calibrated
-- **Calibration** — Draw a reference line on the video, enter its real-world length, and every pixel measurement is converted to metres
+- **Frame-Exact Playback & Smooth Scrubbing** — OpenCV binary frame buffer (`POST /video/frames`) with a GPU `ImageBitmap` LRU cache keeps video and skeleton strictly frame-locked at every speed (`1/16×`–`4×`) and during smooth `requestAnimationFrame` hold-to-scrub (`←`/`→` or step buttons), with `requestVideoFrameCallback` `<video>` fallback for long clips
+- **Ground Contact Detection & Sanity Checks** — Dual-cue sloped-ground (`y = a + b·x`) + zero-velocity foot-pinning detector with 1-frame leg-crossover repair, Catmull-Rom sub-frame crossing, bilateral asymmetry (ASI %), and automated biomechanics sanity checks (`GCT`, `Flight`, `Step/Stride`, `Freq`, `Peak Speed`, and `SL × SF ≈ v_CoM` cross-check)
+- **Joint Angle Tracking** — Per-frame interior angles for hip, knee, ankle, shoulder, elbow, and wrist (in Wholebody mode), plus anatomical trunk (`hipMid → shoulderMid`), thigh, and shin inclinations — Kalman+RTS smoothed and Savitzky-Golay differentiated for velocity and acceleration
+- **Center of Mass Trajectory & Force-Velocity** — 12-segment de Leva/Dempster CoM with monotonic pre-filtering, Reinsch cubic smoothing spline velocity/acceleration, fly-zone integral QA, and optional Samozino/Morin horizontal Force-Velocity profiling
+- **2-Point & Multi-Point Calibration** — Draw a single reference line or place 3+ track markers for 2nd-order polynomial lens-distortion & camera-tilt calibration
 - **Distance and Angle Measurement** — Freehand measurement overlay for any distance or angle visible in the frame
 - **Video Trim and Crop** — Cut the video to the exact sprint window and crop to remove irrelevant parts, all in the browser via FFmpeg.js (no upload required)
 - **Sprint Timing** — Static (block/standing start) and flying-start timing modes, with reaction time, zone entry/exit markers, and frame-accurate sprint start confirmation
@@ -89,8 +90,9 @@ A pre-built Windows installer is available on the [**Releases page**](https://gi
 ┌─────────────────▼────────────────────────────────────────────┐
 │  Backend (FastAPI)                                            │
 │                                                              │
-│  GET  /health         — readiness probe                      │
-│  POST /infer/video    — SSE: progress + keypoint data        │
+│  GET  /health         — readiness, GPU device & presets     │
+│  POST /video/frames   — SLFB v1 JPEG frame buffer pack      │
+│  POST /infer/video    — SSE: tracking/pose progress + 2D    │
 │                                                              │
 │  OpenCV → sparse keyframe detection + global athlete track  │
 │  Batched RTMPose 2D (Halpe-26 / RTMW) → 23 or 133 kpts      │
@@ -121,7 +123,7 @@ Video trimming, cropping, and export are handled entirely in the browser using F
 | Build            | Vite 7                                    |
 | Styling          | TailwindCSS 4 + Figtree variable font     |
 | UI Components    | Radix UI + Shadcn/ui                      |
-| Icons            | Lucide React · Tabler Icons · Huge Icons  |
+| Icons            | Lucide React · Huge Icons                 |
 | Video processing | FFmpeg.js (WASM)                          |
 | Testing          | Vitest 3 · jsdom · @testing-library/react |
 
@@ -141,35 +143,42 @@ Video trimming, cropping, and export are handled entirely in the browser using F
 
 ```
 sprintlab/
+├── .agents/
+│   └── skills/                              # Antigravity workspace skills (verify, biomechanics, release)
+├── AGENTS.md                                # Antigravity workspace rules & invariants
 ├── electron/
 │   ├── main.js                              # Electron main process (window, backend spawn, static server, menu)
-│   └── preload.js                           # Context bridge (fullscreen IPC, resource file reader)
+│   └── preload.js                           # Sandboxed context bridge (fullscreen IPC)
 │
 ├── frontend/
 │   ├── src/
 │   │   ├── hooks/                             # Custom hooks extracted from Viewport
 │   │   │   ├── useVideoPlayback.ts            # Video loading, playback state, frame tracking
+│   │   │   ├── useFrameBuffer.ts              # OpenCV SLFB v1 binary frame-buffer loader
 │   │   │   ├── useZoomPan.ts                  # Viewport zoom/pan transforms
-│   │   │   ├── useCalibration.ts              # 2-point scale reference calibration
+│   │   │   ├── useCalibration.ts              # 2-point & multi-point polynomial calibration
 │   │   │   ├── useMeasurements.ts             # Distance & angle measurement tools
-│   │   │   ├── useSprintMarkers.ts            # Sprint markers, manual contacts, merged contacts
+│   │   │   ├── useSprintMarkers.ts            # Sprint markers, manual/merged contacts
 │   │   │   ├── useCoM.ts                      # Centre of Mass display & events
-│   │   │   └── useTrimCrop.ts                 # Trim & crop panel state
+│   │   │   ├── useTrimCrop.ts                 # Trim & crop panel state
+│   │   │   └── useKeyboardShortcuts.ts        # Global hotkeys & rAF hold-to-scrub
 │   │   ├── components/
 │   │   │   ├── dashboard/
 │   │   │   │   ├── viewport/
 │   │   │   │   │   ├── PoseEngine/            # Pose detection + skeleton overlay
 │   │   │   │   │   ├── CalibrationAndMeasurements/  # Calibration + measurement tools
 │   │   │   │   │   ├── TrimAndCrop/           # FFmpeg.js trim/crop UI
-│   │   │   │   │   ├── StatusBar/             # Inference progress indicator
+│   │   │   │   │   ├── StatusBar/             # Split status state/actions bar
 │   │   │   │   │   ├── videoUtilities/        # Export + frame helpers
 │   │   │   │   │   ├── controls/              # Split control panel sub-components
 │   │   │   │   │   │   ├── PlaybackControls.tsx
 │   │   │   │   │   │   ├── CalibrationControls.tsx
 │   │   │   │   │   │   ├── PoseControls.tsx
 │   │   │   │   │   │   ├── SprintControls.tsx
-│   │   │   │   │   │   ├── Scrubber.tsx
+│   │   │   │   │   │   ├── Timeline.tsx
 │   │   │   │   │   │   └── shared.tsx         # IconBtn, Readout, Separator
+│   │   │   │   │   ├── StageBar.tsx           # Workflow stage tabs
+│   │   │   │   │   ├── VideoLayer.tsx         # FrameBuffer + rVFC <video> renderer
 │   │   │   │   │   ├── Viewport.tsx           # Orchestrator — composes hooks + overlays
 │   │   │   │   │   └── ControlPanel.tsx       # Thin layout composing control groups
 │   │   │   │   ├── telemetry/
@@ -177,15 +186,15 @@ sprintlab/
 │   │   │   │   │   ├── Sparkline.tsx          # Reusable SVG sparkline
 │   │   │   │   │   ├── SectionHead.tsx        # Sticky section header
 │   │   │   │   │   ├── JointRow.tsx           # Joint angle row with sparkline
-│   │   │   │   │   ├── ContactsTab.tsx        # Symmetry grid + per-step table
-│   │   │   │   │   └── CoMTab.tsx             # Static + flying mode CoM analysis
-│   │   │   │   ├── useSprintMetrics.ts        # React hook — metrics computation
-│   │   │   │   ├── sprintMath.ts              # Pure math functions (testable, no React)
-│   │   │   │   ├── VideoContext.tsx            # Shared video + metrics state
-│   │   │   │   └── PoseContext.tsx             # Pose processing status
-│   │   │   ├── layout/                        # App shell (Header, Dashboard)
+│   │   │   │   │   ├── ContactsTab.tsx        # Sanity QA, ASI symmetry & per-step table
+│   │   │   │   │   └── CoMTab.tsx             # Static (F-V) + flying (QA) CoM analysis
+│   │   │   │   ├── useSprintMetrics.ts        # React hook — metrics & contact engine
+│   │   │   │   ├── sprintMath.ts              # Pure math & sanity validation (no React)
+│   │   │   │   ├── VideoContext.tsx           # Split video state + currentFrame context
+│   │   │   │   └── PoseContext.tsx            # Pose processing status
+│   │   │   ├── layout/                        # App shell (Header, Dashboard, ErrorBoundary)
 │   │   │   └── ui/                            # Shared UI primitives
-│   │   ├── lib/                               # Utility functions
+│   │   ├── lib/                               # viewportCoords.ts, frameBuffer.ts, utils.ts
 │   │   ├── test/                              # Vitest setup
 │   │   ├── App.tsx
 │   │   └── main.tsx
@@ -193,14 +202,18 @@ sprintlab/
 │   └── package.json
 │
 ├── backend/
-│   ├── server.py                            # FastAPI app — /health + /infer/video
-│   ├── requirements.txt
+│   ├── server.py                            # FastAPI app — /health, /video/frames, /infer/video
+│   ├── pose_engine.py                       # GPU 2-pass athlete tracker + batched 2D RTMPose
+│   ├── requirements.txt                     # Runtime deps (incl. onnxruntime-directml on Win)
+│   ├── requirements-dev.txt                 # Test deps (pytest, pytest-asyncio, httpx)
 │   ├── SprintLabBackend.spec                # PyInstaller build spec
 │   ├── build_backend.sh / .bat             # Backend build scripts
 │   ├── pytest.ini
 │   └── tests/
-│       ├── conftest.py                      # cv2 + rtmlib stubs (no GPU needed)
-│       └── test_server.py                   # Endpoint tests
+│       ├── conftest.py                      # cv2 + onnxruntime + rtmlib stubs (no GPU needed)
+│       └── test_server.py                   # Endpoint + tracking + remapping tests
+│
+├── start.bat / start.sh                     # One-click system launchers
 │
 ├── scripts/
 │   └── generate-icons.js                    # Renders SVG logo → 1024×1024 PNG
@@ -260,7 +273,7 @@ cd frontend && npm install && npm run dev
 
 Open `http://localhost:5173` in a desktop browser.
 
-> On first start the backend downloads ONNX model weights for Wholebody3d (~70 MB). Subsequent starts are fast. The server runs at `http://localhost:8000`.
+> On first start the backend downloads the ONNX model weights for the default `accurate` preset (`YOLOX-tiny` + `RTMPose-X` Halpe-26) into `~/.cache/rtmlib`. Subsequent starts are instant. The server runs at `http://127.0.0.1:8000`.
 
 ---
 
@@ -480,10 +493,13 @@ SprintLab follows a test-driven development approach. Both suites run without a 
 
 Pure biomechanics math lives in `sprintMath.ts` — extracted from the React hook specifically so it can be tested without any framework overhead.
 
-| Test file                                  | What it covers                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `__tests__/sprintMath.test.ts`             | `angleDeg` (right angles, straight lines, symmetry) · `segAngleDeg` (vertical, horizontal, signed direction) · `segInclineDeg` (90°=vertical, 0°=horizontal, always non-negative) · `smooth` (length preservation, identity at w=1, noise reduction) · `derivative` (length, linear signal rate) · `buildSeries` (null filling, frame indexing, all-null safety) |
-| `__tests__/sprintMetrics.contacts.test.ts` | Single contact detection · duration floor (< 50 ms rejected) · duration ceiling (> 600 ms rejected) · empty and all-null inputs · stable `foot-contactFrame` ID · calibrated CoM distance via `scaleOps`                                                                                                                                                         |
+| Test file | What it covers |
+| --- | --- |
+| `__tests__/sprintMath.test.ts` | Angles, Kalman+RTS, Savitzky-Golay, Catmull-Rom sub-frame crossing, segmental CoM, polynomial calibration, smoothing spline velocity pipeline, ASI, F-V profile, crossover repair, sloped ground-line IRLS, and biomechanical sanity validation |
+| `__tests__/sprintMetrics.contacts.test.ts` | Contact detection (flat & sloped camera + velocity pinning), duration bounds, stable IDs, calibrated CoM distance, alternating step metrics, missed-step & block double-support guards |
+| `lib/__tests__/viewportCoords.test.ts` | `containRect`, `videoNormToScreen`, `screenToVideoNorm` under zoom, pan, and `flipH` |
+| `lib/__tests__/frameBuffer.test.ts` | `SLFB` v1 binary parsing, LRU `ImageBitmap` eviction & `.close()`, `dispose()` |
+| `viewport/__tests__/VideoLayer.sync.test.tsx` | Coalesced `<video>` seeks, no-op deadlock guard, and frame-locked `VideoFrameBuffer` stepping |
 
 ```bash
 cd frontend
@@ -493,7 +509,7 @@ npm run test:watch  # watch mode
 npm run test:ui     # interactive browser UI
 ```
 
-**Result:** 26 tests across 2 files, all passing.
+**Result:** 65 tests across 5 files, all passing.
 
 ---
 
@@ -501,22 +517,22 @@ npm run test:ui     # interactive browser UI
 
 **Stack:** pytest · pytest-asyncio · httpx (ASGI transport)
 
-`backend/tests/conftest.py` registers stubs for `cv2` and `rtmlib` before `server.py` is imported, so tests run in under a second with no model downloads or GPU.
+`backend/tests/conftest.py` registers stubs for `cv2`, `onnxruntime`, and `rtmlib` before `server.py` is imported, so tests run in ~2 seconds with no model downloads or GPU.
 
-| Test file              | What it covers                                                                                                                                                                                                                                                                        |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tests/test_server.py` | `GET /health` returns `{"status": "ok"}` · `POST /infer/video` streams at least one `progress` event and exactly one `result` event · `result.frames` entries have the correct `n_kpts × 6` length · every `progress` event contains `frame`, `total`, `pct`, `fps`, `elapsed`, `eta` |
+| Test file | What it covers |
+| --- | --- |
+| `tests/test_server.py` | `GET /health` device/preset metadata · `POST /infer/video` (`fast`, `accurate`, `wholebody`, invalid preset, 2D-only wire length, 0-frame, corrupt/disallowed/empty uploads) · `POST /video/frames` (`SLFB` v1 binary format, `204` frame cap, validation) · `pose_engine` unit tests (`remap_halpe26_to_canonical23`, `select_primary_track`, `interpolate_track_bboxes`) |
 
 ```bash
 cd backend
 
-# Install test deps (first time, or use requirements.txt)
-pip install pytest pytest-asyncio httpx
+# Install test deps (first time)
+pip install -r requirements-dev.txt
 
-python -m pytest
+python -m pytest -v
 ```
 
-**Result:** 4 tests, all passing.
+**Result:** 15 tests, all passing.
 
 ---
 

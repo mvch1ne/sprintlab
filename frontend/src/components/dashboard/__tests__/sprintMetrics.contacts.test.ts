@@ -146,3 +146,75 @@ describe('detectContacts', () => {
     expect(merged[2].flightTimeBefore).toBeGreaterThan(4.5 / FPS);
   });
 });
+
+
+describe('detectContacts — sloped camera & velocity pinning', () => {
+  it('detects all contacts across a tilted ground plane where flat maxY misses early steps', () => {
+    // 80 frames at 60 fps: ground slopes from y=180 at x=0 to y=195 at x=1200
+    const fps = 60;
+    const N = 80;
+    const com: (P2 | null)[] = Array.from({ length: N }, (_, i) => ({
+      x: 50 + i * 14,
+      y: 110,
+    }));
+    // 3 left-foot stance windows: [8..16] at x=160, [34..42] at x=530, [60..68] at x=900
+    const stances = [
+      { s: 8, e: 16, x: 160 },
+      { s: 34, e: 42, x: 530 },
+      { s: 60, e: 68, x: 900 },
+    ];
+    const foot: (P2 | null)[] = Array.from({ length: N }, (_, i) => {
+      for (const st of stances) {
+        if (i >= st.s && i < st.e) {
+          return { x: st.x, y: 180 + 0.0125 * st.x };
+        }
+      }
+      // Swing phase: moving fast horizontally and 25px above local floor
+      const x = 50 + i * 14;
+      return { x, y: 180 + 0.0125 * x - 25 };
+    });
+
+    const events = detectContacts(foot, foot, fps, 'left', com, [], null, false, {
+      bodyScalePx: 65,
+    });
+    expect(events.length).toBe(3);
+    expect(events[0].contactFrame).toBeGreaterThanOrEqual(7);
+    expect(events[0].contactFrame).toBeLessThanOrEqual(9);
+    expect(events[1].contactFrame).toBeGreaterThanOrEqual(33);
+    expect(events[2].contactFrame).toBeGreaterThanOrEqual(59);
+  });
+});
+
+describe('recomputeStepMetrics — missed steps & block double-support', () => {
+  const scaleOps = {
+    h: (dx: number) => Math.abs(dx) / 100,
+    hSigned: (dx: number) => dx / 100,
+    xy: (dx: number, dy: number) => Math.hypot(dx, dy) / 100,
+  };
+
+  it('suppresses bogus stepLength/SF on consecutive same-foot contacts while keeping strideLength', () => {
+    const raw = [
+      { id: 'l-10', foot: 'left' as const, contactFrame: 10, liftFrame: 15, contactTime: 0.16, flightTimeBefore: 0, contactSite: { x: 100, y: 180 }, comAtContact: { x: 80, y: 110 }, comDistance: 0.2, stepLength: null, stepFrequency: null },
+      { id: 'l-24', foot: 'left' as const, contactFrame: 24, liftFrame: 29, contactTime: 0.16, flightTimeBefore: 0.3, contactSite: { x: 500, y: 180 }, comAtContact: { x: 480, y: 110 }, comDistance: 0.2, stepLength: 4.0, stepFrequency: 2.1 },
+    ];
+    const out = recomputeStepMetrics(raw, 30, scaleOps);
+    expect(out[1].missedContralateral).toBe(true);
+    expect(out[1].stepLength).toBeNull();
+    expect(out[1].stepFrequency).toBeNull();
+    expect(out[1].strideLength).toBeCloseTo(4.0, 2);
+  });
+
+  it('suppresses bogus stepFrequency during initial block-start double support', () => {
+    const raw = [
+      { id: 'l-0', foot: 'left' as const, contactFrame: 0, liftFrame: 4, contactTime: 0.13, flightTimeBefore: 0, contactSite: { x: 25, y: 180 }, comAtContact: { x: 75, y: 110 }, comDistance: -0.5, stepLength: null, stepFrequency: null },
+      { id: 'r-1', foot: 'right' as const, contactFrame: 1, liftFrame: 9, contactTime: 0.27, flightTimeBefore: 0, contactSite: { x: 67, y: 180 }, comAtContact: { x: 80, y: 110 }, comDistance: -0.13, stepLength: null, stepFrequency: null },
+      { id: 'l-10', foot: 'left' as const, contactFrame: 10, liftFrame: 17, contactTime: 0.23, flightTimeBefore: 0.03, contactSite: { x: 180, y: 180 }, comAtContact: { x: 175, y: 110 }, comDistance: 0.05, stepLength: null, stepFrequency: null },
+    ];
+    const out = recomputeStepMetrics(raw, 30, scaleOps);
+    // Block-start R foot (frame 1 while L still on ground 0..4) must NOT produce 30 Hz
+    expect(out[1].stepFrequency).toBeNull();
+    expect(out[1].stepLength).toBeNull();
+    // Next true running step L@10 has normal step frequency (~3.33 Hz)
+    expect(out[2].stepFrequency).toBeCloseTo(30 / 9, 2);
+  });
+});

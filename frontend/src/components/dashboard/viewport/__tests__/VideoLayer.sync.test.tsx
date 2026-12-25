@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, act } from '@testing-library/react';
 import { VideoLayer } from '../VideoLayer';
 import type { Keypoint } from '../PoseEngine/usePoseLandmarker';
+import type { VideoFrameBuffer } from '@/lib/frameBuffer';
 
 function makeVideoMock(el: HTMLVideoElement, opts?: { asyncSeek?: boolean; duration?: number }) {
   const asyncSeek = opts?.asyncSeek ?? true;
@@ -219,5 +220,88 @@ describe('VideoLayer seek coalescing & overlay sync', () => {
       />,
     );
     expect(renderedFrames).toEqual([0, 29, 10]);
+  });
+
+  it('renders synchronously in lockstep with FrameBuffer on rapid stepping without touching <video>.currentTime', () => {
+    const drawImageSpy = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: drawImageSpy,
+      clearRect: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+
+    const fakeBitmaps = Array.from({ length: 30 }, (_, i) => ({
+      width: 640,
+      height: 360,
+      id: i,
+      close: vi.fn(),
+    }));
+    const fakeBuffer = {
+      totalFrames: 30,
+      width: 640,
+      height: 360,
+      fps: 30,
+      getBitmapSync: (f: number) => fakeBitmaps[f] as unknown as ImageBitmap,
+      getBitmap: async (f: number) => fakeBitmaps[f] as unknown as ImageBitmap,
+      prefetchAround: vi.fn(),
+      dispose: vi.fn(),
+    } as unknown as VideoFrameBuffer;
+
+    const emittedFrames: number[] = [];
+    const renderedFrames: number[] = [];
+    const getKeypoints = (frame: number): Keypoint[] => [{ x: frame, y: 0, score: 1 }];
+
+    const { container, rerender } = render(
+      <VideoLayer
+        src="blob:fb-test"
+        fps={30}
+        totalFrames={30}
+        currentFrame={0}
+        playbackRate={1}
+        isPlaying={false}
+        skeletonOnly={false}
+        frameBuffer={fakeBuffer}
+        onFrameChange={vi.fn()}
+        onRenderedFrame={(f) => renderedFrames.push(f)}
+        onEnded={vi.fn()}
+        onReady={vi.fn()}
+        getKeypoints={getKeypoints}
+        onKeypoints={(kp) => emittedFrames.push(kp[0].x)}
+      />,
+    );
+
+    const video = container.querySelector('video')!;
+    const mock = makeVideoMock(video, { asyncSeek: true, duration: 1.0 });
+    mock.setTimes.length = 0;
+    emittedFrames.length = 0;
+    renderedFrames.length = 0;
+    drawImageSpy.mockClear();
+
+    // Rapid forward + backward stepping (simulating holding → then ←)
+    for (const f of [1, 2, 3, 4, 3, 2, 1]) {
+      rerender(
+        <VideoLayer
+          src="blob:fb-test"
+          fps={30}
+          totalFrames={30}
+          currentFrame={f}
+          playbackRate={1}
+          isPlaying={false}
+          skeletonOnly={false}
+          frameBuffer={fakeBuffer}
+          onFrameChange={vi.fn()}
+          onRenderedFrame={(fr) => renderedFrames.push(fr)}
+          onEnded={vi.fn()}
+          onReady={vi.fn()}
+          getKeypoints={getKeypoints}
+          onKeypoints={(kp) => emittedFrames.push(kp[0].x)}
+        />,
+      );
+    }
+
+    // Never touched <video>.currentTime; every step painted bitmap + keypoints in exact lockstep
+    expect(mock.setTimes).toHaveLength(0);
+    expect(emittedFrames).toEqual([1, 2, 3, 4, 3, 2, 1]);
+    expect(renderedFrames).toEqual([1, 2, 3, 4, 3, 2, 1]);
+    expect(drawImageSpy).toHaveBeenCalledTimes(7);
   });
 });

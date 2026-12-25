@@ -171,7 +171,7 @@ $$\alpha = \text{atan2}\!\left(\frac{(x_2 - x_1)\,\text{ar}}{f_w},\ \frac{y_2 - 
 
 ## Segment Inclination from Horizontal — `segInclineDeg`
 
-**Used for:** torso (CoM → nose) and shin (knee → ankle).
+**Used for:** anatomical trunk (`hipMid → shoulderMid`, with `com → nose` fallback only if shoulders are missing) and shin (`knee → ankle`).
 
 Computes the **unsigned** inclination of the segment $p_1 \to p_2$ from the **horizontal**:
 
@@ -199,21 +199,33 @@ Keypoints with score $< 0.35$ are returned as `null`. Instead of forward-filling
 
 ---
 
-## Ground Contact Detection & Sub-Frame Refinement
+## Ground Contact Detection, Crossover Repair & Sub-Frame Refinement
 
-Detection operates on the combined foot $y$-coordinate — the maximum (lowest point on screen) of heel $y$ and toe $y$ at each frame:
+1. **Leg-Crossover & Glitch Repair (`repairLegCrossovers`)** — Before computing joint angles or contacts, paired left/right lower-limb trajectories (knees, ankles, big toes, small toes, heels) are checked for 1-frame left/right swaps during side-view occlusion and isolated 1-frame outlier spikes, eliminating false contact splits and angle spikes.
+2. **Sloped Ground-Line Fit (`fitSlopedGroundLine`)** — Even a $0.5^\circ$ camera tilt shifts the track floor by 9–15 px across a wide frame and causes a flat $y_{\max}$ threshold to miss early contacts. SprintLab fits a shared track floor line $y_{\text{ground}}(x) = a + b\,x$ across low-velocity foot candidates from both feet using 8-iteration asymmetric-Huber IRLS (strongly downweighting airborne swing points), falling back to a flat floor when fewer than 3 distinct horizontal clusters exist.
+3. **Dual-Cue Stance Classification** — For each foot's composite lowest landmark (big toe, small toe, heel; ankle fallback), height above the sloped floor $h_i = y_{\text{ground}}(x_i) - y_i$ is combined with 2D foot pinning speed $v_{\text{foot},i}$ relative to local CoM speed $v_{\text{CoM},i}$ and resolution-independent leg scale (`bodyScalePx`). Brief dropouts $\le 35\,\text{ms}$ (`Math.round(0.035 * fps)`) are gap-filled.
+4. **Sub-Frame Crossing & Median Contact Site** — At every touchdown and liftoff transition, `findSubframeCrossing` fits a 4-point Catmull-Rom cubic spline to bisect the fractional crossing frame. Each contact's `contactSite` is the **median** $(x, y)$ across its stance frames (3–5× cleaner than a single touchdown frame). Contacts touching frame 0 or the last valid frame are marked `truncated: true` and excluded from GCT averages.
+5. **Alternating Step Metrics (`recomputeStepMetrics`)** — Initial block-start double support (`dt < 0.12 s` or overlapping start stance) and consecutive same-foot contacts (`missedContralateral: true`) suppress bogus step length / frequency values while preserving same-foot `strideLength`. Computes step length, stride length, contact length, flight distance, duty factor, $\text{RSI}_{\text{sprint}}$, scissor angle at touchdown, stance thigh angular velocity, and bilateral asymmetry indices (ASI %).
 
-$$y_{\text{foot},i} = \max(y_{\text{heel},i},\ y_{\text{toe},i})$$
+---
 
-Let $y_{\max}$ and $y_{\min}$ be the maximum and minimum of all valid foot $y$ values across the clip. The **contact threshold** is:
+## Automated Biomechanical Sanity Checks (`validateSprintMetrics`)
 
-$$y_{\text{floor}} = y_{\max} - 0.10 \cdot (y_{\max} - y_{\min})$$
+Every computed clip is validated against published sprint biomechanics norms (`METRIC_NORMS`) and a physics cross-check:
 
-A frame $i$ is classified as **on ground** if $y_{\text{foot},i} \geq y_{\text{floor}}$. Gaps shorter than 4 frames are merged.
+| Metric | Plausible Sprint Range | Flagged Cause |
+| --- | --- | --- |
+| Ground Contact Time (GCT) | $75\text{–}350\,\text{ms}$ | Clipped detection, merged frames, or wrong FPS |
+| Flight Time | $\le 220\,\text{ms}$ | Missed opposite-foot contact |
+| Step Length | $0.50\text{–}2.85\,\text{m}$ | Calibration scale error or missed step |
+| Stride Length | $1.20\text{–}5.50\,\text{m}$ | Calibration scale error |
+| Step Frequency | $2.5\text{–}5.8\,\text{Hz}$ | Missed/split contact or wrong FPS |
+| Contact Length | $0.35\text{–}1.50\,\text{m}$ | Calibration scale or contact window error |
+| Touchdown Distance (`CoM → Foot`) | $-0.35\text{ to }+0.65\,\text{m}$ | Calibration scale or foot swap |
+| Peak CoM Speed | $\le 13.0\,\text{m/s}$ | Calibration scale or FPS error (exceeds WR $12.42\,\text{m/s}$) |
+| Physics Cross-Check | $|\overline{\text{SL}} \cdot \overline{\text{SF}} - \bar{v}_{\text{CoM}}| / \bar{v}_{\text{CoM}} \le 20\%$ | Missed steps or calibration mismatch |
 
-At every touchdown and liftoff crossing, `findSubframeCrossing` fits a 4-point Catmull-Rom cubic spline and bisects for the exact fractional frame index, improving contact-time resolution from $\pm 33\,\text{ms}$ quantization at 30 fps to $\approx 5\text{–}10\,\text{ms}$.
-
-After merging left and right contacts chronologically, `recomputeStepMetrics` computes alternating step length, same-foot stride length, contact length, flight distance, duty factor, $\text{RSI}_{\text{sprint}}$, scissor angle at touchdown, stance thigh angular velocity at touchdown, and bilateral asymmetry indices (ASI %).
+Videos below $50\,\text{fps}$ also emit an advisory noting the $\pm\frac{500}{\text{fps}}\,\text{ms}$ frame-quantization floor on GCT and flight time.
 
 ---
 

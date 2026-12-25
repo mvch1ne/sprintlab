@@ -1,5 +1,5 @@
-// ─── rtmlib Wholebody3d — 133 Keypoints ──────────────────────────────────────
-// Indices follow the MMPose Wholebody convention:
+// ─── Canonical 2D Keypoints (23 Body+Feet or 133 Wholebody) ──────────────────
+// Indices follow the MMPose COCO-WholeBody convention (Halpe-26 feet remapped):
 //   0–16   body (COCO 17)
 //   17–22  feet (big toe, small toe, heel × 2)
 //   23–90  face (68 landmarks)

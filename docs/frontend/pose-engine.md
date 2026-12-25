@@ -8,61 +8,44 @@ The Pose Engine connects the frontend to the backend inference server. It handle
 
 The main hook. Returns a `getPoseKeypoints(frameIdx)` function that the Viewport and metrics engine call per-frame.
 
-### Backend health polling
+### Backend health polling & presets
 
-On mount, the hook polls `GET /health` until the backend responds `{"status": "ok"}`. This handles the cold-start delay when model weights are being loaded. The poll interval is 2 seconds.
+On mount, `usePoseLandmarker` polls `GET /health` every 5 seconds until it receives `200 OK`, parsing `BackendInfo` (`device`, `provider`, `defaultPreset`, `presets`). `PosePanel` exposes a 3-way **Pose Model** switcher (`Fast` / `Accurate` / `Whole`) and an accelerator badge (`GPU · DirectML`, `GPU · CUDA`, `GPU · CoreML`, or `CPU`). Switching presets cancels any in-flight request via `AbortController` and re-runs `POST /infer/video?preset=...`.
 
 ### Inference flow
 
 ```
 usePoseLandmarker
   │
-  ├── POST /infer/video (multipart/form-data, video blob)
+  ├── POST /infer/video?preset=fast|accurate|wholebody (multipart/form-data)
   │
   ├── SSE stream
-  │   ├── event: progress  → { frame, total, pct, fps, elapsed, eta }
-  │   │   └── updates PoseContext status + progress bar
+  │   ├── event: progress  → { phase, frame, total, pct, fps, elapsed, eta }
+  │   │   └── updates status bar ("tracking athlete…" → "analysing…")
   │   │
-  │   └── event: result    → { fps, frame_width, frame_height, total_frames, n_kpts, frames }
-  │       └── parse keypoints → store in Map<frameIdx, Keypoint[]>
+  │   └── event: result    → { fps, frame_width, frame_height, total_frames, n_kpts, preset, device, frames }
+  │       └── parse 2D-only [x, y, score] × n_kpts → store in Map<frameIdx, Keypoint[]>
   │
-  └── returns getPoseKeypoints(i) → Keypoint[] | []
+  └── returns getKeypoints(i) → Keypoint[] | []
 ```
 
-### Keypoint storage
+### Keypoint Indices (Canonical 23 Body+Feet / 133 Wholebody)
 
-Keypoints are stored in a `Map<number, Keypoint[]>` keyed by frame index. The map is populated once when the `result` SSE event arrives — the entire frame array is parsed in a single pass.
-
-### `getPoseKeypoints(frameIdx)`
-
-Returns the `Keypoint[]` for a given frame, or an empty array if inference hasn't run yet or the frame has no detection. This function is stable across renders (memoised) so it can be passed as a prop without causing unnecessary re-renders.
-
-## Keypoint Indices (MMPose Wholebody3d)
-
-The model outputs 133 keypoints per person. SprintLab uses a subset for biomechanics analysis:
+`fast` and `accurate` presets run Halpe-26 and remap the 6 foot landmarks into canonical COCO-WholeBody indices `0–22` (`n_kpts = 23`). `wholebody` outputs all `133` COCO-WholeBody 2D landmarks (adding face `23–90` and hands `91–132`, including Middle MCP `100` / `121` for wrist angles).
 
 | Index | Landmark | Used for |
-|---|---|---|
-| 0 | Nose | Torso inclination (CoM → Nose) |
-| 5 | Left Shoulder | Hip, shoulder angles |
-| 6 | Right Shoulder | Hip, shoulder angles |
-| 7 | Left Elbow | Shoulder, elbow angles |
-| 8 | Right Elbow | Shoulder, elbow angles |
-| 9 | Left Wrist | Elbow, wrist angles |
-| 10 | Right Wrist | Elbow, wrist angles |
-| 11 | Left Hip | Hip angle, CoM, thigh |
-| 12 | Right Hip | Hip angle, CoM, thigh |
-| 13 | Left Knee | Knee angle, thigh, shin |
-| 14 | Right Knee | Knee angle, thigh, shin |
-| 15 | Left Ankle | Knee, ankle angles, shin |
-| 16 | Right Ankle | Knee, ankle angles, shin |
-| 17 | Left Big Toe | Ankle angle, contact detection |
-| 19 | Left Heel | Contact detection |
-| 20 | Right Big Toe | Ankle angle, contact detection |
-| 22 | Right Heel | Contact detection |
-| 23–90 | Face | Visualisation only |
-| 91–112 | Left hand | Visualisation only |
-| 113–132 | Right hand | Visualisation only |
+| --- | --- | --- |
+| 0 | Nose | Fallback torso / head CoM |
+| 5, 6 | L / R Shoulder | Hip, shoulder, elbow angles; anatomical trunk (`hipMid → shoulderMid`) |
+| 7, 8 | L / R Elbow | Shoulder, elbow, wrist angles |
+| 9, 10 | L / R Wrist | Elbow, wrist angles |
+| 11, 12 | L / R Hip | Hip, knee, thigh angles; CoM; trunk |
+| 13, 14 | L / R Knee | Hip, knee, ankle, thigh, shin angles |
+| 15, 16 | L / R Ankle | Knee, ankle, shin angles; foot fallback |
+| 17, 18, 19 | L Big Toe, Small Toe, Heel | Ankle angle, sloped-ground contact detection |
+| 20, 21, 22 | R Big Toe, Small Toe, Heel | Ankle angle, sloped-ground contact detection |
+| 23–90 | Face (`wholebody` only) | Visualisation |
+| 91–132 | Hands (`wholebody` only) | Wrist interior angle (`100` / `121` Middle MCP) |
 
 ## `poseConfig.ts`
 
@@ -84,13 +67,7 @@ Renders on a canvas element sized to the video. On each frame change it clears t
 
 ### Coordinate mapping
 
-Backend keypoints are in inference-frame pixels. They are mapped to canvas pixels through a letterbox transform that preserves the video's aspect ratio:
-
-```typescript
-const lb = letterboxRect(canvasW, canvasH, natW, natH);
-const cx = lb.left + kp.x * (lb.width / frameWidth);
-const cy = lb.top  + kp.y * (lb.height / frameHeight);
-```
+`PoseOverlay` renders **outside** the CSS zoom/pan/flip transform wrapper and maps inference-frame pixels to screen canvas pixels via `videoNormToScreen` in `frontend/src/lib/viewportCoords.ts` (matching `object-fit: contain` + pan + zoom + `flipH`). Its backing store (`canvas.width` / `canvas.height`) is only resized when dimensions change to avoid GPU surface reallocation during playback.
 
 ### Rendering modes
 

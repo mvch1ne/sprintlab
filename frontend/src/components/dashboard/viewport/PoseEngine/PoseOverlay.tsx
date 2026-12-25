@@ -219,8 +219,10 @@ export const PoseOverlay = ({
     const cw = canvas.offsetWidth;
     const ch = canvas.offsetHeight;
     if (!cw || !ch) return;
-    canvas.width = cw;
-    canvas.height = ch;
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
     ctx.clearRect(0, 0, cw, ch);
 
     const st = latestRef.current;

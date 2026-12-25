@@ -17,26 +17,27 @@ hero:
       link: https://github.com/mvch1ne/sprintlab
 
 features:
-  - title: 133-Keypoint Pose Estimation
-    details: Powered by RTMLib's Wholebody3d model (MMPose). Tracks the full body — joints, feet, hands, face — at research-grade accuracy via ONNX Runtime.
-  - title: Complete Biomechanics Metrics
-    details: Ground contact times, flight times, step length, step frequency, joint angles, angular velocities, angular accelerations, and center-of-mass trajectory — all in real units.
-  - title: Calibration-Based Scaling
-    details: Draw a reference line over any known distance in the frame. Every pixel measurement is converted to metres automatically.
-  - title: Pure Math Layer
-    details: All biomechanics computation lives in framework-free TypeScript functions. Aspect-ratio corrected, physically meaningful, and fully unit-tested.
+  - title: GPU-Accelerated 2D Pose Engine
+    details: Two-pass global primary-athlete tracking and batched 2D RTMPose SimCC via ONNX Runtime (DirectML, CUDA, CoreML, or tuned CPU) with Fast, Accurate (23 body+feet kpts), and Wholebody (133 kpts) presets.
+  - title: Frame-Exact Playback & Scrubbing
+    details: Local OpenCV binary frame buffer (SLFB v1) with a GPU ImageBitmap LRU cache keeps video and skeleton strictly locked at every playback speed (1/16×–4×) and during smooth hold-to-scrub seeking.
+  - title: Biomechanics & Automated Sanity Checks
+    details: Sloped-ground + velocity-pinning ground contact detection, crossover repair, 12-segment de Leva CoM, Force-Velocity profiling, bilateral ASI %, and automated physiological plausibility checks.
+  - title: 2-Point & Multi-Point Calibration
+    details: Calibrate with a single reference line or 3+ track markers for 2nd-order polynomial lens-distortion and camera-tilt correction.
 ---
 
 ## What is SprintLab?
 
-SprintLab is a web application for kinematic analysis of sprint videos. Upload a video, run pose estimation, calibrate a reference distance, and get a full breakdown of your sprint mechanics — joint angles, contact times, center-of-mass speed, and more.
+SprintLab is a desktop and web application for kinematic analysis of sprint videos. Upload a video, run GPU-accelerated pose estimation, calibrate a reference distance, and get a full breakdown of your sprint mechanics — ground contacts, step/stride lengths, joint angles, center-of-mass velocity, Force-Velocity profile, and automated sanity checks.
 
 It was built by an athlete and engineer from Ghana, West Africa, where biomechanics labs and sports science infrastructure are essentially nonexistent. The goal is to give any athlete, anywhere, access to the kind of analysis that was previously only available in well-funded research settings.
 
 ## How to read these docs
 
-- **[Architecture](/architecture)** — start here for the big picture: how the frontend, backend, and data pipeline fit together.
-- **[Math Reference](/math)** — all the equations that power the metrics engine, written out fully with derivations and design rationale.
-- **Frontend** — deep dives into each major component: Viewport, Pose Engine, Calibration, Metrics Engine, and Telemetry.
-- **Backend** — the FastAPI server, the SSE streaming protocol, and the keypoint wire format.
-- **[Testing](/testing)** — test strategy, what is covered, and how to run the suites.
+- **[Architecture](/architecture)** — how the Electron shell, React frontend, FrameBuffer, and FastAPI/ONNX backend fit together.
+- **[Desktop App](/desktop_app)** — one-click launch, Electron architecture, packaging, and troubleshooting.
+- **[Math Reference](/math)** — full derivations for angles, Kalman+RTS, Savitzky-Golay, sloped-ground contact detection, smoothing splines, F-V profiling, and sanity checks.
+- **Frontend** — deep dives into Viewport, Pose Engine, Calibration, Metrics Engine, and Telemetry.
+- **Backend** — the FastAPI server, two-pass `PoseEngine`, binary `SLFB` frame packs, and SSE API.
+- **[Testing](/testing)** — test strategy, 65 frontend + 15 backend unit/integration tests, and how to run the suites.

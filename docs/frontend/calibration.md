@@ -6,24 +6,21 @@ Calibration converts pixel distances in the video into real-world metres. Withou
 
 ## Workflow
 
-Calibration is a three-step interactive process:
+`CalibrationOverlay` supports two calibration modes selectable in its toolbar:
 
-1. **Pick start point** — click anywhere on the video frame to set the first endpoint of the reference line
-2. **Pick end point** — click a second point. H/V alignment snapping guides appear to help draw straight lines along known markings (lane lines, hurdle spacing, etc.)
-3. **Enter distance** — a dialog prompts for the real-world length of the drawn line in metres
+### 2-Point Calibration (Uniform Scale)
+1. **Pick start point** — click the first endpoint of a known track marking.
+2. **Pick end point** — click the second endpoint (with optional H/V alignment snapping).
+3. **Enter distance** — enter the real-world length in metres to compute `pixelsPerMeter`.
 
-On confirmation, `pixelsPerMeter` is computed and stored in `VideoContext`.
+### Multi-Point (Lens) Calibration
+Place **3 or more** track markers with known real-world positions (e.g. `0 m`, `5 m`, `10 m`, `15 m`, `20 m`). `fitPolynomialCalibration` fits:
+- The principal running-line axis (correcting camera tilt), and
+- A 2nd-order polynomial $m(u) = c_0 + c_1 u + c_2 u^2$ along that axis (correcting wide-angle radial lens distortion), reporting goodness-of-fit $R^2$ and tilt angle.
 
 ## Coordinate Transformation
 
-The calibration overlay renders on a canvas positioned over the video. All pointer events arrive in **canvas-space** coordinates. Because the video may be zoomed and panned, these must be transformed back to **video-space** before being stored:
-
-```typescript
-const videoX = (canvasX - panOffsetX) / zoom;
-const videoY = (canvasY - panOffsetY) / zoom;
-```
-
-Points are stored in normalised video-space (divided by video width and height) so they remain valid if the display size changes.
+Pointer events are mapped between canvas screen space and normalised video space using `screenToVideoNorm` / `videoNormToScreen` from `frontend/src/lib/viewportCoords.ts`, accounting for `object-fit: contain` letterboxing, zoom, pan, and `flipH`. Points are stored in normalised video-space so they remain valid across panel resizes.
 
 ## Scale Factor Computation
 
@@ -50,6 +47,7 @@ interface CalibrationData {
   pixelsPerMeter: number;
   aspectRatio: number; // video pixel aspect ratio (used in angle corrections)
   lineAngle: number; // angle of the calibration line (degrees, informational)
+  polyCalibration?: PolyCalibrationData; // present in Multi-Point (Lens) mode
 }
 ```
 

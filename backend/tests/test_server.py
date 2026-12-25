@@ -171,6 +171,79 @@ async def test_infer_video_rejects_empty_upload(client):
     assert r.status_code == 400
 
 
+# ── /video/frames ─────────────────────────────────────────────────────────────
+
+
+async def test_video_frames_returns_valid_slfb_bundle(client):
+    import struct
+
+    r = await client.post(
+        "/video/frames",
+        files={"file": ("sprint.mp4", io.BytesIO(b"\x00" * 64), "video/mp4")},
+    )
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/octet-stream"
+
+    data = r.content
+    magic, version, n_frames, width, height, fps = struct.unpack("<4sIIIId", data[:28])
+    assert magic == b"SLFB"
+    assert version == 1
+    assert n_frames == 6
+    assert width == 640
+    assert height == 360
+    assert fps == pytest.approx(30.0)
+
+    lengths = struct.unpack(f"<{n_frames}I", data[28 : 28 + 4 * n_frames])
+    assert len(lengths) == 6
+    assert all(l == 4 for l in lengths)
+    assert len(data) == 28 + 4 * n_frames + sum(lengths)
+
+
+async def test_video_frames_returns_204_when_exceeding_limit(client, monkeypatch):
+    monkeypatch.setenv("SPRINTLAB_MAX_BUFFER_FRAMES", "3")
+    r = await client.post(
+        "/video/frames",
+        files={"file": ("long.mp4", io.BytesIO(b"\x00" * 64), "video/mp4")},
+    )
+    assert r.status_code == 204
+
+
+async def test_video_frames_validation_errors(client, monkeypatch):
+    # Disallowed extension
+    r1 = await client.post(
+        "/video/frames",
+        files={"file": ("bad.exe", io.BytesIO(b"MZ" * 16), "application/octet-stream")},
+    )
+    assert r1.status_code == 400
+
+    # Empty upload
+    r2 = await client.post(
+        "/video/frames",
+        files={"file": ("empty.mp4", io.BytesIO(b""), "video/mp4")},
+    )
+    assert r2.status_code == 400
+
+    # Unopened video
+    import cv2
+
+    class _BadCap:
+        def __init__(self, _path):
+            pass
+
+        def isOpened(self):
+            return False
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", _BadCap)
+    r3 = await client.post(
+        "/video/frames",
+        files={"file": ("corrupt.mp4", io.BytesIO(b"junk"), "video/mp4")},
+    )
+    assert r3.status_code == 400
+
+
 # ── Pure pose_engine unit tests ───────────────────────────────────────────────
 
 

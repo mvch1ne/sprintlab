@@ -23,10 +23,10 @@ The panel is divided into four tabs:
 
 | Tab | Contents |
 |---|---|
-| **Steps** | Ground contact events table, step-by-step timing, flight times, step length/frequency |
+| **Steps** | Automated Sanity Check QA banner, L/R Symmetry & Asymmetry (ASI %), Sprint Mechanics summary (Scissor @ TD, Thigh ω @ TD, Front-side %, Shoulder ROM), and editable per-step table (GCT, Flight, Step, Stride, C.Len, F.Dist, Duty, RSI, Freq, CoM → Foot) |
 | **Lower** | Hip, knee, ankle joint angles + thigh and shin segment inclinations |
-| **Upper** | Shoulder, elbow, wrist joint angles + torso inclination |
-| **CoM** | Center-of-mass horizontal speed, acceleration, displacement, cumulative distance |
+| **Upper** | Shoulder, elbow, wrist (shown in `wholebody` mode when hand keypoints are present) + anatomical torso inclination |
+| **CoM** | Static start (displacement, speed, accel, optional Samozino/Morin Force-Velocity card) + Flying start (zone timing, Velocity QA integral check, instantaneous zone sparkline) |
 
 ## Sparklines
 
@@ -49,29 +49,14 @@ Each joint section includes three sub-rows:
 
 These are computed by `buildSeries` via two passes of `derivative`. See [Math Reference — Numerical Derivative](/math#numerical-derivative-derivative).
 
-## Ground Contact Events Table
+## Ground Contact Events Table & Sanity Checks
 
-The Steps tab shows a table with one row per detected ground contact. Each row displays:
+The Steps tab displays:
 
-- Foot (left/right)
-- Contact frame + lift frame
-- Contact time (ms)
-- Flight time before (ms)
-- Step length (m, if calibrated)
-- Step frequency (Hz)
-- Foot-to-CoM distance (m, if calibrated)
-
-### Editing contacts
-
-Rows are inline-editable. The contact frame and lift frame can be changed by typing directly in the cell. This is useful when the automatic detection is off by a few frames for a specific contact.
-
-### Manual contacts
-
-The user can click the **+** button to add a contact that the algorithm missed entirely. Manual contacts are stored in `VideoContext` alongside the automatically detected ones and are tagged with `isManual: true`.
-
-### Deleting contacts
-
-Individual rows can be deleted. The recalculated averages (avg contact time, avg flight time, etc.) update immediately.
+- **Biomechanics Sanity Check Banner** — green (`All step metrics within sprint norms`) when clean, or an expandable amber/red summary listing every out-of-range metric, consecutive same-foot gap, `SL × SF ≈ v_CoM` divergence, or low-FPS quantization advisory. Individual flagged cells in the table are highlighted in amber/red with hover tooltips.
+- **Symmetry & Asymmetry (ASI %)** — Left vs. Right averages for GCT (excluding clip-edge truncated steps), flight time, step length, and contact length, with ASI > 10% highlighted in amber.
+- **Sprint Mechanics Summary** — Scissor angle at touchdown, stance thigh angular velocity at touchdown, front-side mechanics ratio, and shoulder ROM.
+- **Per-step detail table** — `#`, Foot, In/Out frames (inline-editable), GCT (`*` marks clip-edge truncated steps), Flight, Step, Stride, C.Len, F.Dist, Duty %, RSI, Freq, and signed `CoM → Foot` touchdown distance. Adding, editing, or deleting contacts immediately recomputes averages, ASI %, and sanity warnings.
 
 ## Sprint Timing Modes
 

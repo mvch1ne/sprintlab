@@ -1,6 +1,8 @@
+import concurrent.futures
 import json
 import logging
 import os
+import struct
 import tempfile
 import threading
 from contextlib import asynccontextmanager
@@ -9,7 +11,7 @@ from typing import Dict
 import cv2
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from pose_engine import DEFAULT_PRESET, PRESETS, PoseEngine, detect_execution_provider
 
@@ -19,6 +21,9 @@ logger = logging.getLogger("sprintlab")
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 CHUNK_SIZE = 1024 * 1024  # 1 MB
 MAX_UPLOAD_BYTES = int(os.environ.get("SPRINTLAB_MAX_UPLOAD_MB", "500")) * 1024 * 1024
+MAX_BUFFER_FRAMES = int(os.environ.get("SPRINTLAB_MAX_BUFFER_FRAMES", "1200"))
+MAX_BUFFER_DIM = int(os.environ.get("SPRINTLAB_MAX_BUFFER_DIM", "1920"))
+FRAME_JPEG_QUALITY = int(os.environ.get("SPRINTLAB_FRAME_JPEG_QUALITY", "85"))
 
 _engines: Dict[str, PoseEngine] = {}
 _engine_init_lock = threading.Lock()
@@ -68,36 +73,8 @@ app.add_middleware(
 )
 
 
-@app.get("/health")
-def health():
-    engine = _engines.get(DEFAULT_PRESET)
-    if engine is not None:
-        dev_info = engine.device_info
-    else:
-        try:
-            dev_info = detect_execution_provider()
-        except Exception:
-            dev_info = {"device": "cpu", "provider": "CPUExecutionProvider"}
-    return {
-        "status": "ok",
-        "device": dev_info["device"],
-        "provider": dev_info["provider"],
-        "default_preset": DEFAULT_PRESET,
-        "presets": list(PRESETS.keys()),
-    }
-
-
-@app.post("/infer/video")
-async def infer_video(
-    file: UploadFile = File(...),
-    preset: str = Query(DEFAULT_PRESET),
-):
-    if preset not in PRESETS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported preset '{preset}'. Allowed: {list(PRESETS.keys())}",
-        )
-
+async def _save_upload_to_temp(file: UploadFile) -> str:
+    """Validate and stream an uploaded video file to a temporary path."""
     raw_name = file.filename or "video.mp4"
     ext = os.path.splitext(raw_name)[1].lower()
     if not ext:
@@ -138,6 +115,117 @@ async def infer_video(
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise HTTPException(status_code=400, detail="Uploaded video file is empty")
+
+    return tmp_path
+
+
+@app.get("/health")
+def health():
+    engine = _engines.get(DEFAULT_PRESET)
+    if engine is not None:
+        dev_info = engine.device_info
+    else:
+        try:
+            dev_info = detect_execution_provider()
+        except Exception:
+            dev_info = {"device": "cpu", "provider": "CPUExecutionProvider"}
+    return {
+        "status": "ok",
+        "device": dev_info["device"],
+        "provider": dev_info["provider"],
+        "default_preset": DEFAULT_PRESET,
+        "presets": list(PRESETS.keys()),
+    }
+
+
+@app.post("/video/frames")
+async def extract_video_frames(file: UploadFile = File(...)):
+    """Decode exact sequential frames via OpenCV and pack as SLFB v1 JPEG binary bundle.
+
+    Returns 204 No Content if the video exceeds MAX_BUFFER_FRAMES so the client
+    falls back cleanly to HTML5 <video> streaming.
+    """
+    tmp_path = await _save_upload_to_temp(file)
+    cap = None
+    try:
+        cap = cv2.VideoCapture(tmp_path)
+        if not cap.isOpened():
+            raise HTTPException(status_code=400, detail="Could not open video file")
+
+        fps = float(cap.get(cv2.CAP_PROP_FPS))
+        if fps <= 0:
+            fps = 30.0
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        reported_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+        max_frames = int(os.environ.get("SPRINTLAB_MAX_BUFFER_FRAMES", str(MAX_BUFFER_FRAMES)))
+        if reported_total > max_frames:
+            return Response(status_code=204)
+
+        raw_frames = []
+        while cap.isOpened():
+            ok, frame = cap.read()
+            if not ok:
+                break
+            raw_frames.append(frame)
+            if len(raw_frames) > max_frames:
+                return Response(status_code=204)
+
+        if not raw_frames:
+            raise HTTPException(status_code=400, detail="Video contains no readable frames")
+
+        if width <= 0 or height <= 0:
+            height, width = raw_frames[0].shape[:2]
+
+        # Downscale if longest edge exceeds max_dim (1280px for long >400-frame clips)
+        max_dim = min(MAX_BUFFER_DIM, 1280) if len(raw_frames) > 400 else MAX_BUFFER_DIM
+        out_w, out_h = width, height
+        if max(width, height) > max_dim:
+            scale = max_dim / float(max(width, height))
+            out_w = max(2, int(round(width * scale)))
+            out_h = max(2, int(round(height * scale)))
+
+        need_resize = out_w != width or out_h != height
+        encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), FRAME_JPEG_QUALITY]
+
+        def _encode(img) -> bytes:
+            if need_resize:
+                img = cv2.resize(img, (out_w, out_h), interpolation=cv2.INTER_AREA)
+            ok_enc, buf = cv2.imencode(".jpg", img, encode_params)
+            if not ok_enc:
+                raise RuntimeError("JPEG encoding failed")
+            return buf.tobytes()
+
+        workers = min(max(1, os.cpu_count() or 4), 8)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            jpegs = list(pool.map(_encode, raw_frames))
+
+        n_frames = len(jpegs)
+        lengths = [len(b) for b in jpegs]
+        header = struct.pack("<4sIIIId", b"SLFB", 1, n_frames, out_w, out_h, fps)
+        table = struct.pack(f"<{n_frames}I", *lengths)
+        payload = b"".join([header, table, *jpegs])
+        return Response(content=payload, media_type="application/octet-stream")
+    finally:
+        if cap is not None:
+            cap.release()
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+@app.post("/infer/video")
+async def infer_video(
+    file: UploadFile = File(...),
+    preset: str = Query(DEFAULT_PRESET),
+):
+    if preset not in PRESETS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported preset '{preset}'. Allowed: {list(PRESETS.keys())}",
+        )
+
+    tmp_path = await _save_upload_to_temp(file)
 
     # Validate the video can be opened before starting the SSE stream
     probe = cv2.VideoCapture(tmp_path)

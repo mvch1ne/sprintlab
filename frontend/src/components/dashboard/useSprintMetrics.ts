@@ -2,7 +2,7 @@
 // All computation from raw 2-D keypoint arrays + fps + optional px/m calibration.
 // Called from Viewport after pose data is ready; result stored in VideoContext.
 //
-// Wholebody3d keypoint indices (MMPose / COCO Wholebody):
+// Canonical 2D keypoint indices (Body+Feet 23 or Wholebody 133):
 //   0  Nose       1  L.Eye     2  R.Eye     3  L.Ear     4  R.Ear
 //   5  L.Shoulder 6  R.Shoulder 7  L.Elbow  8  R.Elbow
 //   9  L.Wrist   10  R.Wrist  11  L.Hip    12  R.Hip
@@ -28,10 +28,13 @@ import {
   monotonicPrefilter,
   smoothingSpline1D,
   asymmetryIndex,
+  repairLegCrossovers,
+  fitSlopedGroundLine,
+  validateSprintMetrics,
 } from './sprintMath';
-import type { P2, JointTimeSeries } from './sprintMath';
+import type { P2, JointTimeSeries, SanityWarning } from './sprintMath';
 
-export type { P2, JointTimeSeries };
+export type { P2, JointTimeSeries, SanityWarning };
 
 // ── Public types ───────────────────────────────────────────────────────────────
 
@@ -47,10 +50,10 @@ export interface GroundContactEvent {
   liftFrameExact?: number;
   contactTime: number; // seconds
   flightTimeBefore: number; // seconds airborne before this contact
-  contactSite: { x: number; y: number }; // heel/toe pixel coords at touchdown
+  contactSite: { x: number; y: number }; // median stance foot pixel coords
   comAtContact: { x: number; y: number }; // CoM pixel coords at touchdown
-  comDistance: number | null; // signed horizontal offset: foot X − CoM X in metres (+ = ahead, − = behind)
-  stepLength: number | null; // step length: to previous contact of either foot (m)
+  comDistance: number | null; // signed horizontal offset: foot − CoM along run direction (+ = ahead, − = behind)
+  stepLength: number | null; // step length: to previous alternating contact (m)
   stepFrequency: number | null; // Hz — 1 / step cycle time
   // ── Extended spatiotemporal & kinematic metrics ────────────────────────────
   contactLength?: number | null; // horizontal CoM displacement during contact (m)
@@ -60,6 +63,10 @@ export interface GroundContactEvent {
   rsiSprint?: number | null; // flightTimeBefore / GCT (suppressed if flight < 20ms)
   scissorAngleAtTD?: number | null; // |leftThigh - rightThigh| at touchdown (deg)
   stanceThighVelAtTD?: number | null; // stance thigh angular velocity at touchdown (deg/s)
+  /** True when contact touches clip boundary (frame 0 or last valid frame). */
+  truncated?: boolean;
+  /** True when the preceding detected contact was the same foot (missed opposite step). */
+  missedContralateral?: boolean;
 }
 
 export interface CoMSeries {
@@ -85,6 +92,10 @@ export interface SprintMetrics {
   avgStepLength: number | null; // m
   avgStepFreq: number | null; // Hz
   avgComDistance: number | null; // m
+  /** Estimated track/camera ground slope in degrees. */
+  groundTiltDeg?: number;
+  /** Automated biomechanical plausibility warnings & advisories. */
+  sanityWarnings: SanityWarning[];
   // ── Extended mechanics summaries ────────────────────────────────────────────
   frontSideRatio: { left: number | null; right: number | null }; // % of thigh ROM in front of vertical
   armRom: {
@@ -139,6 +150,34 @@ function ptScore(keypoints: Keypoint[], idx: number): number | null {
   return p.score;
 }
 
+function medianNum(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : 0.5 * (sorted[mid - 1] + sorted[mid]);
+}
+
+function computePointSpeeds(pts: (P2 | null)[], fps: number): (number | null)[] {
+  const n = pts.length;
+  const out = new Array<number | null>(n).fill(null);
+  for (let i = 0; i < n; i++) {
+    const cur = pts[i];
+    if (!cur) continue;
+    const prev = i > 0 ? pts[i - 1] : null;
+    const next = i < n - 1 ? pts[i + 1] : null;
+    if (prev && next) {
+      out[i] = (Math.hypot(next.x - prev.x, next.y - prev.y) * fps) / 2;
+    } else if (prev) {
+      out[i] = Math.hypot(cur.x - prev.x, cur.y - prev.y) * fps;
+    } else if (next) {
+      out[i] = Math.hypot(next.x - cur.x, next.y - cur.y) * fps;
+    }
+  }
+  return out;
+}
+
 // Re-export for consumers that import from here
 export { angleDeg, segAngleDeg, segInclineDeg, smooth, derivative, buildSeries };
 
@@ -152,6 +191,32 @@ export type ScaleOps = {
   /** Optional 2nd-order polynomial position mapper: inference pixel (x, y) → metres along track. */
   posMeters?: (p: P2) => number;
 } | null;
+
+/** Shared scale-conversion builder used by both useSprintMetrics and useSprintMarkers. */
+export function buildScaleOps(
+  calibration: CalibrationData | null,
+  frameWidth: number,
+  frameHeight: number,
+): ScaleOps {
+  if (!calibration || frameWidth <= 0 || frameHeight <= 0) return null;
+  const ar = calibration.aspectRatio;
+  const poly = calibration.polyCalibration;
+  return {
+    h: (dx: number) =>
+      ((Math.abs(dx) / frameWidth) * ar) / calibration.pixelsPerMeter,
+    hSigned: (dx: number) =>
+      ((dx / frameWidth) * ar) / calibration.pixelsPerMeter,
+    xy: (dx: number, dy: number) => {
+      const nx = (dx / frameWidth) * ar;
+      const ny = dy / frameHeight;
+      return Math.sqrt(nx * nx + ny * ny) / calibration.pixelsPerMeter;
+    },
+    posMeters: poly
+      ? (p: P2) =>
+          evalPolyMeters({ x: p.x / frameWidth, y: p.y / frameHeight }, ar, poly)
+      : undefined,
+  };
+}
 
 /**
  * Sort ground contacts chronologically and recompute stepLength, strideLength,
@@ -223,6 +288,7 @@ export function recomputeStepMetrics(
         flightDistance: null,
         dutyFactor: null,
         rsiSprint: null,
+        missedContralateral: false,
       };
     }
 
@@ -230,6 +296,43 @@ export function recomputeStepMetrics(
     const prevCExact = prev.contactFrameExact ?? prev.contactFrame;
     const prevLExact = prev.liftFrameExact ?? prev.liftFrame;
     const dt = (cExact - prevCExact) / fps;
+
+    // Initial block/standing-start double support: both feet start on ground together
+    const isInitialDoubleSupport =
+      (prev.contactFrame <= 2 && c.contactFrame < prev.liftFrame) || dt < 0.12;
+    if (isInitialDoubleSupport) {
+      return {
+        ...c,
+        contactTime,
+        stepLength: null,
+        strideLength,
+        stepFrequency: null,
+        flightTimeBefore: 0,
+        contactLength,
+        flightDistance: null,
+        dutyFactor: null,
+        rsiSprint: null,
+        missedContralateral: false,
+      };
+    }
+
+    // Missed opposite-foot step: consecutive contacts on the same foot
+    if (prev.foot === c.foot) {
+      return {
+        ...c,
+        contactTime,
+        stepLength: null,
+        strideLength,
+        stepFrequency: null,
+        flightTimeBefore: 0,
+        contactLength,
+        flightDistance: null,
+        dutyFactor: null,
+        rsiSprint: null,
+        missedContralateral: true,
+      };
+    }
+
     const flightTimeBefore = Math.max(0, (cExact - prevLExact) / fps);
     const stepLength = horizDist(c.contactSite, prev.contactSite);
     const prevComAtTO = interpArr(comXSeries, prevLExact);
@@ -255,11 +358,24 @@ export function recomputeStepMetrics(
       flightDistance,
       dutyFactor,
       rsiSprint,
+      missedContralateral: false,
     };
   });
 }
 
-/** Detect ground contact windows for one foot with sub-frame cubic crossing precision. */
+export interface DetectContactsOptions {
+  smallToePts?: (P2 | null)[];
+  anklePts?: (P2 | null)[];
+  comSpeedPx?: (number | null)[];
+  bodyScalePx?: number;
+  groundLine?: { a: number; b: number } | null;
+  sprintDirection?: 'ltr' | 'rtl';
+}
+
+/**
+ * Detect ground contact windows for one foot using a dual-cue sloped-ground +
+ * foot-velocity pinning algorithm with sub-frame cubic crossing precision.
+ */
 export function detectContacts(
   heelPts: (P2 | null)[],
   toePts: (P2 | null)[],
@@ -269,35 +385,130 @@ export function detectContacts(
   prev: GroundContactEvent[],
   scaleOps: ScaleOps,
   flipH = false,
+  options?: DetectContactsOptions,
 ): GroundContactEvent[] {
-  // Combined foot Y: whichever landmark is closer to ground (larger Y in screen coords)
-  const footYs: (number | null)[] = heelPts.map((h, i) => {
+  const n = Math.max(heelPts.length, toePts.length);
+  if (n === 0 || fps <= 0) return [];
+
+  const smallToePts = options?.smallToePts;
+  const anklePts = options?.anklePts;
+  const sprintDirection = options?.sprintDirection ?? 'ltr';
+  const forwardSign = (sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1);
+
+  // Composite foot point per frame: lowest (max Y) of bigToe, smallToe, heel; fallback ankle
+  const footPts: (P2 | null)[] = new Array(n);
+  let lastValidFrame = -1;
+  for (let i = 0; i < n; i++) {
+    const cands: P2[] = [];
     const t = toePts[i];
-    if (h && t) return Math.max(h.y, t.y);
-    if (h) return h.y;
-    if (t) return t.y;
-    return null;
-  });
-  const validYs = footYs.flatMap((y) => (y != null ? [y] : []));
-  if (!validYs.length) return [];
-  const maxY = Math.max(...validYs);
-  const minY = Math.min(...validYs);
-  const thr = (maxY - minY) * 0.10;
-  const floor = maxY - thr;
+    const st = smallToePts?.[i];
+    const h = heelPts[i];
+    if (t) cands.push(t);
+    if (st) cands.push(st);
+    if (h) cands.push(h);
+    if (cands.length > 0) {
+      let lowest = cands[0];
+      for (let k = 1; k < cands.length; k++) {
+        if (cands[k].y > lowest.y) lowest = cands[k];
+      }
+      footPts[i] = lowest;
+      lastValidFrame = i;
+    } else if (anklePts?.[i]) {
+      footPts[i] = anklePts[i]!;
+      lastValidFrame = i;
+    } else {
+      footPts[i] = null;
+    }
+  }
 
-  const raw = footYs.map((y) => y != null && y >= floor);
+  const validPts = footPts.filter((p): p is P2 => p !== null);
+  if (validPts.length === 0) return [];
 
-  // Gap-fill: merge contact windows separated by < 4 frames to avoid split detections
+  const footSpeeds = computePointSpeeds(footPts, fps);
+  const comSpeedPx = options?.comSpeedPx ?? computePointSpeeds(comPts, fps);
+
+  // Check whether there is meaningful horizontal motion (vs stationary/vertical synthetic test)
+  let maxStepDx = 0;
+  for (let i = 1; i < n; i++) {
+    const a = footPts[i - 1];
+    const b = footPts[i];
+    if (a && b) {
+      const dx = Math.abs(b.x - a.x);
+      if (dx > maxStepDx) maxStepDx = dx;
+    }
+  }
+  const hasHorizMotion = maxStepDx >= 1.0;
+
+  // Sloped ground line y_ground(x) = a + b * x (shared or fitted from this foot)
+  const groundLine =
+    options?.groundLine ??
+    fitSlopedGroundLine(
+      validPts.filter((_, idx) => {
+        if (!hasHorizMotion) return true;
+        const origIdx = footPts.indexOf(validPts[idx]);
+        const sp = origIdx >= 0 ? footSpeeds[origIdx] : null;
+        const vCom = origIdx >= 0 ? comSpeedPx[origIdx] : null;
+        return sp === null || sp < Math.max(0.45 * (vCom ?? 0), 30);
+      }),
+    ) ??
+    fitSlopedGroundLine(validPts);
+
+  if (!groundLine) return [];
+
+  // Signed height above ground: <= 0 means on/below fitted floor, > 0 means airborne
+  const heightAbove: (number | null)[] = footPts.map((p) =>
+    p ? groundLine.a + groundLine.b * p.x - p.y : null,
+  );
+  const validH = heightAbove.filter((h): h is number => h !== null);
+  if (validH.length === 0) return [];
+
+  const minH = Math.min(...validH);
+  const maxH = Math.max(...validH);
+  const hRange = Math.max(1e-3, maxH - minH);
+  const bodyScale = options?.bodyScalePx ?? 0;
+
+  // Resolution-independent ground height tolerance
+  const gTol =
+    hasHorizMotion && bodyScale > 0
+      ? Math.max(0.06 * bodyScale, Math.min(0.18 * hRange, 0.14 * bodyScale))
+      : minH + 0.1 * hRange;
+
+  const raw: boolean[] = new Array(n).fill(false);
+  for (let i = 0; i < n; i++) {
+    const h = heightAbove[i];
+    if (h === null) continue;
+    if (!hasHorizMotion) {
+      raw[i] = h <= gTol;
+    } else {
+      const v = footSpeeds[i];
+      const vCom = comSpeedPx[i] ?? 0;
+      const scaleRef = bodyScale > 0 ? bodyScale : Math.max(30, hRange * 1.5);
+      const vTol = Math.max(0.45 * vCom, 0.45 * scaleRef);
+      raw[i] =
+        (h <= gTol && (v === null || v <= vTol)) ||
+        (h <= 0.55 * gTol && (v === null || v <= 1.5 * vTol)) ||
+        (h <= 1.6 * gTol && v !== null && v <= 0.25 * Math.max(vCom, scaleRef));
+    }
+  }
+
+  // FPS-adaptive gap-fill: merge brief <= 35 ms dropouts inside stance
+  const maxGapFrames = Math.max(1, Math.round(0.035 * fps));
   const onGnd = raw.slice();
   let lastTrue = -1;
   for (let i = 0; i < onGnd.length; i++) {
     if (onGnd[i]) {
-      if (lastTrue >= 0 && i - lastTrue < 4) {
+      if (lastTrue >= 0 && i - lastTrue - 1 <= maxGapFrames) {
         for (let k = lastTrue + 1; k < i; k++) onGnd[k] = true;
       }
       lastTrue = i;
     }
   }
+
+  // Negated height for sub-frame cubic crossing (crosses upward past -gTol at touchdown)
+  const negHeight: (number | null)[] = heightAbove.map((h) =>
+    h !== null ? -h : null,
+  );
+  const negFloor = -gTol;
 
   const events: GroundContactEvent[] = [];
   let start: number | null = null;
@@ -307,22 +518,32 @@ export function detectContacts(
     if (cur && start === null) {
       start = i;
     } else if (!cur && start !== null) {
-      // Sub-frame crossing refinement (Catmull-Rom cubic interpolation)
       const contactFrameExact =
-        start > 0 ? findSubframeCrossing(footYs, start, floor) : start;
+        start > 0 ? findSubframeCrossing(negHeight, start, negFloor) : start;
       const liftFrameExact =
-        i < footYs.length ? findSubframeCrossing(footYs, i, floor) : i;
+        i < negHeight.length ? findSubframeCrossing(negHeight, i, negFloor) : i;
       const duration = Math.max(0, (liftFrameExact - contactFrameExact) / fps);
 
-      // Reasonable sprint contact: 50–600 ms
-      if (duration >= 0.05 && duration <= 0.6) {
-        const h = heelPts[start];
-        const t = toePts[start];
-        const site = h && t ? (h.y > t.y ? h : t) : (h ?? t);
+      // Reasonable sprint contact: 50–650 ms
+      if (duration >= 0.05 && duration <= 0.65) {
+        // Median stance foot position (far less noisy than single touchdown frame)
+        const stanceXs: number[] = [];
+        const stanceYs: number[] = [];
+        for (let k = start; k < i; k++) {
+          const fp = footPts[k];
+          if (fp) {
+            stanceXs.push(fp.x);
+            stanceYs.push(fp.y);
+          }
+        }
+        const site: P2 | null =
+          stanceXs.length > 0
+            ? { x: medianNum(stanceXs), y: medianNum(stanceYs) }
+            : footPts[start];
         const com = comPts[start];
         const comDist: number | null =
           site && com && scaleOps
-            ? scaleOps.hSigned((site.x - com.x) * (flipH ? -1 : 1))
+            ? scaleOps.hSigned((site.x - com.x) * forwardSign)
             : null;
 
         let prevEvt: GroundContactEvent | null = null;
@@ -348,6 +569,8 @@ export function detectContacts(
           ? Math.max(0, (contactFrameExact - prevL) / fps)
           : 0;
 
+        const truncated = start === 0 || i >= lastValidFrame;
+
         events.push({
           id: `${foot}-${start}`,
           foot,
@@ -362,6 +585,7 @@ export function detectContacts(
           comDistance: comDist,
           stepLength,
           stepFrequency,
+          truncated,
         });
       }
       start = null;
@@ -432,16 +656,28 @@ export function useSprintMetrics(
     const rWri = col(10);
     const lHip = col(11);
     const rHip = col(12);
-    const lKne = col(13);
-    const rKne = col(14);
-    const lAnk = col(15);
-    const rAnk = col(16);
-    const lToe = col(17);
-    const lHeel = col(19);
-    const rToe = col(20);
-    const rHeel = col(22);
+    const rawLKne = col(13);
+    const rawRKne = col(14);
+    const rawLAnk = col(15);
+    const rawRAnk = col(16);
+    const rawLToe = col(17);
+    const rawLSmallToe = col(18);
+    const rawLHeel = col(19);
+    const rawRToe = col(20);
+    const rawRSmallToe = col(21);
+    const rawRHeel = col(22);
     const lHandMcp = col(100);
     const rHandMcp = col(121);
+
+    // Repair 1-frame left/right leg crossover swaps and isolated glitch spikes
+    const { left: lKne, right: rKne } = repairLegCrossovers(rawLKne, rawRKne);
+    const { left: lAnk, right: rAnk } = repairLegCrossovers(rawLAnk, rawRAnk);
+    const { left: lToe, right: rToe } = repairLegCrossovers(rawLToe, rawRToe);
+    const { left: lSmallToe, right: rSmallToe } = repairLegCrossovers(
+      rawLSmallToe,
+      rawRSmallToe,
+    );
+    const { left: lHeel, right: rHeel } = repairLegCrossovers(rawLHeel, rawRHeel);
 
     const sNose = colScore(0);
     const sLSho = colScore(5);
@@ -472,31 +708,31 @@ export function useSprintMetrics(
       return a ?? b ?? null;
     });
 
+    // Mid-hip and mid-shoulder for true anatomical trunk inclination
+    const hipMid: (P2 | null)[] = all.map((_, i) => {
+      const a = lHip[i],
+        b = rHip[i];
+      if (a && b) return { x: 0.5 * (a.x + b.x), y: 0.5 * (a.y + b.y) };
+      return a ?? b ?? com[i];
+    });
+    const shoMid: (P2 | null)[] = all.map((_, i) => {
+      const a = lSho[i],
+        b = rSho[i];
+      if (a && b) return { x: 0.5 * (a.x + b.x), y: 0.5 * (a.y + b.y) };
+      return a ?? b ?? nose[i];
+    });
+    const shoConf: (number | null)[] = all.map((_, i) => {
+      const a = sLSho[i],
+        b = sRSho[i];
+      if (a !== null && b !== null) return Math.min(a, b);
+      return a ?? b ?? sNose[i];
+    });
+
     const fw = Math.max(1, frameWidth);
     const fh = Math.max(1, frameHeight);
     const ar = calibration.aspectRatio;
     const poly = calibration.polyCalibration;
-
-    const scaleOps: ScaleOps =
-      calibration && frameWidth > 0 && frameHeight > 0
-        ? {
-            h: (dx: number) =>
-              ((Math.abs(dx) / frameWidth) * calibration.aspectRatio) /
-              calibration.pixelsPerMeter,
-            hSigned: (dx: number) =>
-              ((dx / frameWidth) * calibration.aspectRatio) /
-              calibration.pixelsPerMeter,
-            xy: (dx: number, dy: number) => {
-              const nx = (dx / frameWidth) * calibration.aspectRatio;
-              const ny = dy / frameHeight;
-              return Math.sqrt(nx * nx + ny * ny) / calibration.pixelsPerMeter;
-            },
-            posMeters: poly
-              ? (p: P2) =>
-                  evalPolyMeters({ x: p.x / frameWidth, y: p.y / frameHeight }, ar, poly)
-              : undefined,
-          }
-        : null;
+    const scaleOps = buildScaleOps(calibration, frameWidth, frameHeight);
 
     // ── CoM trajectory (Kalman + direction norm + monotonicity pre-filter + smoothing spline) ──
     const comSeries: CoMSeries = (() => {
@@ -516,8 +752,8 @@ export function useSprintMetrics(
       const x0 = kalmanM[0] ?? 0;
       const xRel = kalmanM.map((v) => v - x0);
 
-      // Direction-normalize for monotonic pre-filter + smoothing spline
-      const dir = sprintDirection === 'ltr' ? 1 : -1;
+      // Direction-normalize (respecting both sprintDirection and flipH)
+      const dir = (sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1);
       const xDir = xRel.map((v) => v * dir);
       const { cleaned: xNormalized, nCorrected: monotonicCorrections } =
         monotonicPrefilter(xDir);
@@ -527,7 +763,7 @@ export function useSprintMetrics(
       const accel = spl.accel;
       const distance: number[] = [0];
       for (let i = 1; i < speed.length; i++) {
-        distance.push(distance[i - 1] + 0.5 * (speed[i] + speed[i - 1]) / fps);
+        distance.push(distance[i - 1] + (0.5 * (speed[i] + speed[i - 1])) / fps);
       }
       return {
         x: xRel,
@@ -613,15 +849,76 @@ export function useSprintMetrics(
     const leftWrist = jA(lElb, lWri, lHandMcp, sLElb, sLWri, sLMcp);
     const rightWrist = jA(rElb, rWri, rHandMcp, sRElb, sRWri, sRMcp);
 
-    const torso = iA(com, nose, comConf, sNose);
+    const torso = iA(hipMid, shoMid, comConf, shoConf);
     const leftThigh = sA(lHip, lKne, sLHip, sLKne);
     const rightThigh = sA(rHip, rKne, sRHip, sRKne);
     const leftShin = iA(lKne, lAnk, sLKne, sLAnk);
     const rightShin = iA(rKne, rAnk, sRKne, sRAnk);
 
-    // ── Ground contacts (sub-frame + extended spatiotemporal & TD kinematics) ─
-    const leftC = detectContacts(lHeel, lToe, fps, 'left', com, [], scaleOps, flipH);
-    const rightC = detectContacts(rHeel, rToe, fps, 'right', com, [], scaleOps, flipH);
+    // ── Shared sloped ground-line & resolution-independent leg scale ────────
+    const legScales: number[] = [];
+    for (let i = 0; i < totalFrames; i++) {
+      if (lHip[i] && lAnk[i]) legScales.push(Math.abs(lAnk[i]!.y - lHip[i]!.y));
+      if (rHip[i] && rAnk[i]) legScales.push(Math.abs(rAnk[i]!.y - rHip[i]!.y));
+    }
+    const bodyScalePx = legScales.length > 0 ? medianNum(legScales) : 60;
+    const comSpeedPx = computePointSpeeds(com, fps);
+
+    // Collect low-velocity foot candidates from BOTH feet for a shared track floor fit
+    const buildLowFoot = (
+      toe: (P2 | null)[],
+      stoe: (P2 | null)[],
+      heel: (P2 | null)[],
+      ank: (P2 | null)[],
+    ) =>
+      all.map((_, i) => {
+        const cs = [toe[i], stoe[i], heel[i]].filter((p): p is P2 => p !== null);
+        if (cs.length > 0) return cs.reduce((a, b) => (b.y > a.y ? b : a));
+        return ank[i];
+      });
+    const lFootComp = buildLowFoot(lToe, lSmallToe, lHeel, lAnk);
+    const rFootComp = buildLowFoot(rToe, rSmallToe, rHeel, rAnk);
+    const lFootSpd = computePointSpeeds(lFootComp, fps);
+    const rFootSpd = computePointSpeeds(rFootComp, fps);
+
+    const groundCandidates: P2[] = [];
+    for (const [seq, sp] of [
+      [lFootComp, lFootSpd],
+      [rFootComp, rFootSpd],
+    ] as const) {
+      for (let i = 0; i < totalFrames; i++) {
+        const p = seq[i];
+        const v = sp[i];
+        if (!p) continue;
+        const vRef = comSpeedPx[i] ?? bodyScalePx * 2;
+        if (v === null || v < Math.max(0.45 * vRef, 0.5 * bodyScalePx)) {
+          groundCandidates.push(p);
+        }
+      }
+    }
+    const sharedGroundLine =
+      fitSlopedGroundLine(groundCandidates) ??
+      fitSlopedGroundLine(
+        [...lFootComp, ...rFootComp].filter((p): p is P2 => p !== null),
+      );
+
+    // ── Ground contacts (sloped ground + velocity pinning + sub-frame) ──────
+    const leftC = detectContacts(lHeel, lToe, fps, 'left', com, [], scaleOps, flipH, {
+      smallToePts: lSmallToe,
+      anklePts: lAnk,
+      comSpeedPx,
+      bodyScalePx,
+      groundLine: sharedGroundLine,
+      sprintDirection,
+    });
+    const rightC = detectContacts(rHeel, rToe, fps, 'right', com, [], scaleOps, flipH, {
+      smallToePts: rSmallToe,
+      anklePts: rAnk,
+      comSpeedPx,
+      bodyScalePx,
+      groundLine: sharedGroundLine,
+      sprintDirection,
+    });
     const contacts = recomputeStepMetrics(
       [...leftC, ...rightC],
       fps,
@@ -641,7 +938,9 @@ export function useSprintMetrics(
       return { ...c, scissorAngleAtTD, stanceThighVelAtTD };
     });
 
-    const contactTimes = contacts.map((e) => e.contactTime);
+    const nonTruncContacts = contacts.filter((c) => !c.truncated);
+    const gctSource = nonTruncContacts.length > 0 ? nonTruncContacts : contacts;
+    const contactTimes = gctSource.map((e) => e.contactTime);
     const flightTimes = contacts
       .map((e) => e.flightTimeBefore)
       .filter((t) => t > 0);
@@ -654,6 +953,14 @@ export function useSprintMetrics(
 
     const lContacts = contacts.filter((c) => c.foot === 'left');
     const rContacts = contacts.filter((c) => c.foot === 'right');
+    const lGctList = (lContacts.filter((c) => !c.truncated).length > 0
+      ? lContacts.filter((c) => !c.truncated)
+      : lContacts
+    ).map((c) => c.contactTime);
+    const rGctList = (rContacts.filter((c) => !c.truncated).length > 0
+      ? rContacts.filter((c) => !c.truncated)
+      : rContacts
+    ).map((c) => c.contactTime);
     const sideAvg = (list: number[]) => (list.length ? avg(list) : null);
 
     const armRom = {
@@ -664,10 +971,7 @@ export function useSprintMetrics(
     };
 
     const asymmetry = {
-      gct: asymmetryIndex(
-        sideAvg(lContacts.map((c) => c.contactTime)),
-        sideAvg(rContacts.map((c) => c.contactTime)),
-      ),
+      gct: asymmetryIndex(sideAvg(lGctList), sideAvg(rGctList)),
       flight: asymmetryIndex(
         sideAvg(lContacts.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
         sideAvg(rContacts.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
@@ -683,6 +987,13 @@ export function useSprintMetrics(
       shoulderRom: asymmetryIndex(armRom.leftShoulder, armRom.rightShoulder),
     };
 
+    const sanityWarnings = validateSprintMetrics({
+      contacts,
+      comSpeed: comSeries.speed,
+      fps,
+      calibrated: !!calibration,
+    });
+
     return {
       groundContacts: contacts,
       avgContactTime: avg(contactTimes),
@@ -695,6 +1006,8 @@ export function useSprintMetrics(
         );
         return ds.length ? avg(ds) : null;
       })(),
+      groundTiltDeg: sharedGroundLine?.tiltDeg,
+      sanityWarnings,
       frontSideRatio: {
         left: computeFrontSidePct(leftThigh.angle, sprintDirection),
         right: computeFrontSidePct(rightThigh.angle, sprintDirection),

@@ -112,6 +112,7 @@ export const Telemetry = () => {
             frontSideRatio={metrics.frontSideRatio}
             armRom={metrics.armRom}
             asymmetry={metrics.asymmetry}
+            sanityWarnings={metrics.sanityWarnings}
             onDelete={deleteContact}
             onEdit={editContact}
           />

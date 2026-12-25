@@ -1259,3 +1259,413 @@ export function computeForceVelocityProfile(
     nSteps: n,
   };
 }
+
+
+// ── Leg Crossover Repair, Sloped Ground-Line Fit & Sanity Validation ──────────
+
+/**
+ * Repair 1-frame left/right leg crossover swaps and isolated single-frame
+ * outlier spikes on paired left/right landmark trajectories.
+ */
+export function repairLegCrossovers(
+  leftPts: (P2 | null)[],
+  rightPts: (P2 | null)[],
+  maxJumpPx = 15,
+): {
+  left: (P2 | null)[];
+  right: (P2 | null)[];
+  swapsFixed: number;
+  spikesFixed: number;
+} {
+  const n = Math.min(leftPts.length, rightPts.length);
+  const left = leftPts.map((p) => (p ? { ...p } : null));
+  const right = rightPts.map((p) => (p ? { ...p } : null));
+  let swapsFixed = 0;
+  let spikesFixed = 0;
+
+  const dist = (a: P2, b: P2) => Math.hypot(a.x - b.x, a.y - b.y);
+
+  // Pass 1: 1-frame left/right swap detection
+  for (let i = 1; i < n - 1; i++) {
+    const lPrev = left[i - 1],
+      lCur = left[i],
+      lNext = left[i + 1];
+    const rPrev = right[i - 1],
+      rCur = right[i],
+      rNext = right[i + 1];
+    if (!lPrev || !lCur || !lNext || !rPrev || !rCur || !rNext) continue;
+
+    const predL = { x: 0.5 * (lPrev.x + lNext.x), y: 0.5 * (lPrev.y + lNext.y) };
+    const predR = { x: 0.5 * (rPrev.x + rNext.x), y: 0.5 * (rPrev.y + rNext.y) };
+    if (dist(predL, predR) <= maxJumpPx) continue;
+
+    const costKeep = dist(lCur, predL) + dist(rCur, predR);
+    const costSwap = dist(lCur, predR) + dist(rCur, predL);
+    if (costSwap < 0.55 * costKeep) {
+      left[i] = rCur;
+      right[i] = lCur;
+      swapsFixed++;
+    }
+  }
+
+  // Pass 2: 1-frame isolated glitch despiker on each side
+  const despike = (seq: (P2 | null)[]) => {
+    for (let i = 1; i < n - 1; i++) {
+      const prev = seq[i - 1],
+        cur = seq[i],
+        next = seq[i + 1];
+      if (!prev || !cur || !next) continue;
+      const mid = { x: 0.5 * (prev.x + next.x), y: 0.5 * (prev.y + next.y) };
+      const span = dist(prev, next);
+      const err = dist(cur, mid);
+      if (err > Math.max(maxJumpPx, 2.2 * span)) {
+        seq[i] = mid;
+        spikesFixed++;
+      }
+    }
+  };
+  despike(left);
+  despike(right);
+
+  return { left, right, swapsFixed, spikesFixed };
+}
+
+/**
+ * Fit a sloped ground-plane line `y_ground(x) = a + b * x` using 8-iteration
+ * asymmetric-Huber IRLS biased toward the lower (larger-Y) stance floor envelope.
+ * Falls back to a flat horizontal line (`b = 0`) when X spread < 20 px.
+ */
+export function fitSlopedGroundLine(
+  points: P2[],
+): { a: number; b: number; tiltDeg: number } | null {
+  const n = points.length;
+  if (n === 0) return null;
+
+  let minX = Infinity,
+    maxX = -Infinity;
+  const ys: number[] = [];
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    ys.push(p.y);
+  }
+
+  // A slope is only identifiable when ground points span >= 3 distinct x-clusters;
+  // with 2 clusters any line fits both exactly (degenerate) and can tilt through
+  // airborne points, so fall back to a flat floor.
+  const xBins = new Set<number>();
+  for (const p of points) xBins.add(Math.floor(p.x / 20));
+
+  if (maxX - minX < 20 || n < 3 || xBins.size < 3) {
+    ys.sort((a, b) => a - b);
+    const idx = Math.min(ys.length - 1, Math.floor(0.95 * (ys.length - 1)));
+    return { a: ys[idx], b: 0, tiltDeg: 0 };
+  }
+
+  const w = new Array<number>(n).fill(1);
+  let a = 0;
+  let b = 0;
+
+  for (let iter = 0; iter < 8; iter++) {
+    let sw = 0,
+      swx = 0,
+      swy = 0,
+      swxx = 0,
+      swxy = 0;
+    for (let i = 0; i < n; i++) {
+      const wi = w[i];
+      const xi = points[i].x;
+      const yi = points[i].y;
+      sw += wi;
+      swx += wi * xi;
+      swy += wi * yi;
+      swxx += wi * xi * xi;
+      swxy += wi * xi * yi;
+    }
+    const det = sw * swxx - swx * swx;
+    if (Math.abs(det) < 1e-9) break;
+    a = (swxx * swy - swx * swxy) / det;
+    b = (sw * swxy - swx * swy) / det;
+
+    // Asymmetric Huber weights: strongly downweight airborne points (y << y_ground)
+    for (let i = 0; i < n; i++) {
+      const resid = points[i].y - (a + b * points[i].x);
+      if (resid < -3.0) {
+        w[i] = 0.15 / (1.0 + Math.abs(resid));
+      } else {
+        w[i] = 1.0 / (1.0 + Math.abs(resid) / 3.0);
+      }
+    }
+  }
+
+  return { a, b, tiltDeg: (Math.atan(b) * 180) / Math.PI };
+}
+
+export type SanitySeverity = 'info' | 'warning' | 'error';
+
+export type SanityMetricKey =
+  | 'gct'
+  | 'flight'
+  | 'stepLength'
+  | 'strideLength'
+  | 'stepFrequency'
+  | 'contactLength'
+  | 'comDistance'
+  | 'speed'
+  | 'crosscheck'
+  | 'sequence'
+  | 'fps';
+
+export interface SanityWarning {
+  id: string;
+  severity: SanitySeverity;
+  metric: SanityMetricKey;
+  message: string;
+  stepIndex?: number;
+}
+
+/** Published sprint biomechanics plausibility bounds (youth/amateur → elite WR). */
+export const METRIC_NORMS = {
+  GCT_MIN: 0.075, // s (WR ~80 ms)
+  GCT_MAX: 0.35, // s (early block/acceleration)
+  FLIGHT_MAX: 0.22, // s
+  STEP_LEN_MIN: 0.5, // m
+  STEP_LEN_MAX: 2.85, // m (Bolt WR max ~2.70 m)
+  STRIDE_LEN_MIN: 1.2, // m
+  STRIDE_LEN_MAX: 5.5, // m
+  STEP_FREQ_MIN: 2.5, // Hz
+  STEP_FREQ_MAX: 5.8, // Hz
+  CONTACT_LEN_MIN: 0.35, // m
+  CONTACT_LEN_MAX: 1.5, // m
+  COM_DIST_MIN: -0.35, // m
+  COM_DIST_MAX: 0.65, // m
+  SPEED_MAX: 13.0, // m/s (Bolt WR 12.42 m/s)
+} as const;
+
+export interface SanityContactLike {
+  foot: 'left' | 'right';
+  contactFrame: number;
+  liftFrame: number;
+  contactTime: number;
+  flightTimeBefore: number;
+  stepLength: number | null;
+  strideLength?: number | null;
+  stepFrequency: number | null;
+  contactLength?: number | null;
+  comDistance: number | null;
+  truncated?: boolean;
+  missedContralateral?: boolean;
+}
+
+/**
+ * Validate per-step and aggregate sprint biomechanics metrics against published
+ * physiological norms and cross-check `Step Length × Step Frequency ≈ v_CoM`.
+ */
+export function validateSprintMetrics(input: {
+  contacts: SanityContactLike[];
+  comSpeed: number[];
+  fps: number;
+  calibrated: boolean;
+}): SanityWarning[] {
+  const { contacts, comSpeed, fps, calibrated } = input;
+  const warnings: SanityWarning[] = [];
+
+  for (let i = 0; i < contacts.length; i++) {
+    const c = contacts[i];
+    const stepNum = i + 1;
+
+    // Alternating foot sequence check
+    if (i > 0 && contacts[i - 1].foot === c.foot) {
+      warnings.push({
+        id: `seq-${i}`,
+        severity: 'warning',
+        metric: 'sequence',
+        stepIndex: i,
+        message: `Step #${stepNum}: consecutive ${c.foot} foot contact — possible missed opposite-foot step between frames ${contacts[i - 1].liftFrame} and ${c.contactFrame}`,
+      });
+    }
+
+    // GCT check (skip clip-edge truncated steps)
+    if (!c.truncated) {
+      if (c.contactTime < METRIC_NORMS.GCT_MIN) {
+        warnings.push({
+          id: `gct-low-${i}`,
+          severity: 'warning',
+          metric: 'gct',
+          stepIndex: i,
+          message: `Step #${stepNum}: GCT ${(c.contactTime * 1000).toFixed(0)} ms is below sprint norm (${METRIC_NORMS.GCT_MIN * 1000}–${METRIC_NORMS.GCT_MAX * 1000} ms) — check clipped detection or FPS`,
+        });
+      } else if (c.contactTime > METRIC_NORMS.GCT_MAX) {
+        warnings.push({
+          id: `gct-high-${i}`,
+          severity: 'warning',
+          metric: 'gct',
+          stepIndex: i,
+          message: `Step #${stepNum}: GCT ${(c.contactTime * 1000).toFixed(0)} ms exceeds sprint norm (${METRIC_NORMS.GCT_MIN * 1000}–${METRIC_NORMS.GCT_MAX * 1000} ms)`,
+        });
+      }
+    }
+
+    // Flight time check
+    if (c.flightTimeBefore > METRIC_NORMS.FLIGHT_MAX) {
+      warnings.push({
+        id: `flight-high-${i}`,
+        severity: 'warning',
+        metric: 'flight',
+        stepIndex: i,
+        message: `Step #${stepNum}: flight time ${(c.flightTimeBefore * 1000).toFixed(0)} ms exceeds ${METRIC_NORMS.FLIGHT_MAX * 1000} ms — possible missed opposite-foot contact`,
+      });
+    }
+
+    // Step frequency check
+    if (c.stepFrequency !== null) {
+      if (
+        c.stepFrequency < METRIC_NORMS.STEP_FREQ_MIN ||
+        c.stepFrequency > METRIC_NORMS.STEP_FREQ_MAX
+      ) {
+        warnings.push({
+          id: `sf-${i}`,
+          severity: 'warning',
+          metric: 'stepFrequency',
+          stepIndex: i,
+          message: `Step #${stepNum}: step frequency ${c.stepFrequency.toFixed(2)} Hz outside sprint norm (${METRIC_NORMS.STEP_FREQ_MIN}–${METRIC_NORMS.STEP_FREQ_MAX} Hz) — check missed/split contact or FPS`,
+        });
+      }
+    }
+
+    if (calibrated) {
+      if (c.stepLength !== null) {
+        if (
+          c.stepLength < METRIC_NORMS.STEP_LEN_MIN ||
+          c.stepLength > METRIC_NORMS.STEP_LEN_MAX
+        ) {
+          const severe = c.stepLength > 3.5 || c.stepLength < 0.3;
+          warnings.push({
+            id: `sl-${i}`,
+            severity: severe ? 'error' : 'warning',
+            metric: 'stepLength',
+            stepIndex: i,
+            message: `Step #${stepNum}: step length ${c.stepLength.toFixed(2)} m outside sprint norm (${METRIC_NORMS.STEP_LEN_MIN}–${METRIC_NORMS.STEP_LEN_MAX} m) — verify calibration scale`,
+          });
+        }
+      }
+      if (c.strideLength != null) {
+        if (
+          c.strideLength < METRIC_NORMS.STRIDE_LEN_MIN ||
+          c.strideLength > METRIC_NORMS.STRIDE_LEN_MAX
+        ) {
+          warnings.push({
+            id: `stride-${i}`,
+            severity: 'warning',
+            metric: 'strideLength',
+            stepIndex: i,
+            message: `Step #${stepNum}: stride length ${c.strideLength.toFixed(2)} m outside sprint norm (${METRIC_NORMS.STRIDE_LEN_MIN}–${METRIC_NORMS.STRIDE_LEN_MAX} m)`,
+          });
+        }
+      }
+      if (c.contactLength != null && !c.truncated) {
+        if (
+          c.contactLength < METRIC_NORMS.CONTACT_LEN_MIN ||
+          c.contactLength > METRIC_NORMS.CONTACT_LEN_MAX
+        ) {
+          warnings.push({
+            id: `cl-${i}`,
+            severity: 'warning',
+            metric: 'contactLength',
+            stepIndex: i,
+            message: `Step #${stepNum}: contact length ${c.contactLength.toFixed(2)} m outside sprint norm (${METRIC_NORMS.CONTACT_LEN_MIN}–${METRIC_NORMS.CONTACT_LEN_MAX} m)`,
+          });
+        }
+      }
+      if (c.comDistance !== null) {
+        if (
+          c.comDistance < METRIC_NORMS.COM_DIST_MIN ||
+          c.comDistance > METRIC_NORMS.COM_DIST_MAX
+        ) {
+          warnings.push({
+            id: `comd-${i}`,
+            severity: 'warning',
+            metric: 'comDistance',
+            stepIndex: i,
+            message: `Step #${stepNum}: touchdown distance ${c.comDistance > 0 ? '+' : ''}${c.comDistance.toFixed(2)} m outside norm (${METRIC_NORMS.COM_DIST_MIN} to +${METRIC_NORMS.COM_DIST_MAX} m)`,
+          });
+        }
+      }
+    }
+  }
+
+  // Aggregate speed & SL × SF ≈ v_CoM physics cross-check
+  if (calibrated && comSpeed.length > 0) {
+    let peakSpeed = 0;
+    for (const v of comSpeed) {
+      if (v > peakSpeed) peakSpeed = v;
+    }
+    if (peakSpeed > METRIC_NORMS.SPEED_MAX) {
+      warnings.push({
+        id: 'speed-max',
+        severity: 'error',
+        metric: 'speed',
+        message: `Peak CoM speed ${peakSpeed.toFixed(2)} m/s exceeds human world-record limit (${METRIC_NORMS.SPEED_MAX} m/s) — verify calibration scale and video FPS`,
+      });
+    }
+
+    const validSteps = contacts.filter(
+      (c) =>
+        !c.missedContralateral &&
+        c.stepLength !== null &&
+        c.stepFrequency !== null &&
+        c.stepLength > 0 &&
+        c.stepFrequency > 0,
+    );
+    if (validSteps.length >= 2) {
+      const meanSL =
+        validSteps.reduce((s, c) => s + c.stepLength!, 0) / validSteps.length;
+      const meanSF =
+        validSteps.reduce((s, c) => s + c.stepFrequency!, 0) /
+        validSteps.length;
+      const vSteps = meanSL * meanSF;
+
+      const f0 = Math.max(
+        0,
+        Math.min(comSpeed.length - 1, validSteps[0].contactFrame),
+      );
+      const f1 = Math.max(
+        f0,
+        Math.min(
+          comSpeed.length - 1,
+          validSteps[validSteps.length - 1].liftFrame,
+        ),
+      );
+      let sumV = 0;
+      let cntV = 0;
+      for (let f = f0; f <= f1; f++) {
+        sumV += comSpeed[f];
+        cntV++;
+      }
+      const meanComV = cntV > 0 ? sumV / cntV : 0;
+      if (meanComV > 1.0) {
+        const relErr = Math.abs(vSteps - meanComV) / meanComV;
+        if (relErr > 0.2) {
+          warnings.push({
+            id: 'sl-sf-crosscheck',
+            severity: 'warning',
+            metric: 'crosscheck',
+            message: `Step velocity (SL × SF = ${vSteps.toFixed(2)} m/s) diverges from CoM speed (${meanComV.toFixed(2)} m/s) by ${(relErr * 100).toFixed(0)}% — check missed steps or calibration`,
+          });
+        }
+      }
+    }
+  }
+
+  // Low-FPS quantization advisory
+  if (fps > 0 && fps < 50) {
+    warnings.push({
+      id: 'low-fps',
+      severity: 'info',
+      metric: 'fps',
+      message: `${fps.toFixed(0)} fps video: ±${Math.round(500 / fps)} ms frame quantization on GCT/flight (≥120 fps recommended for precision timing)`,
+    });
+  }
+
+  return warnings;
+}

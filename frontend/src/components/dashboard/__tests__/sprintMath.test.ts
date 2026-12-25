@@ -21,6 +21,9 @@ import {
   analyzeSprintSegment,
   asymmetryIndex,
   computeForceVelocityProfile,
+  repairLegCrossovers,
+  fitSlopedGroundLine,
+  validateSprintMetrics,
 } from '../sprintMath';
 
 // Helpers
@@ -319,5 +322,98 @@ describe('asymmetryIndex & computeForceVelocityProfile', () => {
     expect(fv!.v0).toBeLessThan(12.0);
     expect(fv!.f0).toBeGreaterThan(550);
     expect(fv!.pMax).toBeCloseTo((fv!.f0 * fv!.v0) / 4, 2);
+  });
+});
+
+
+describe('repairLegCrossovers', () => {
+  it('repairs a 1-frame left/right leg swap and isolated glitch spike', () => {
+    // Left foot planted near x=424, right foot moving near x=360..460
+    const left = [
+      { x: 424, y: 180 },
+      { x: 424, y: 181 },
+      { x: 370, y: 160 }, // swapped with right at frame 2!
+      { x: 424, y: 182 },
+      { x: 424, y: 181 },
+    ];
+    const right = [
+      { x: 350, y: 162 },
+      { x: 360, y: 161 },
+      { x: 424, y: 181 }, // swapped with left at frame 2!
+      { x: 380, y: 159 },
+      { x: 390, y: 158 },
+    ];
+    const res = repairLegCrossovers(left, right);
+    expect(res.swapsFixed).toBe(1);
+    expect(res.left[2]!.x).toBeCloseTo(424, 1);
+    expect(res.right[2]!.x).toBeCloseTo(370, 1);
+
+    // Isolated 1-frame spike on left only
+    const spiked = [
+      { x: 100, y: 180 },
+      { x: 102, y: 180 },
+      { x: 200, y: 120 }, // 1-frame glitch
+      { x: 106, y: 180 },
+      { x: 108, y: 180 },
+    ];
+    const cleanRight = [
+      { x: 200, y: 150 },
+      { x: 202, y: 150 },
+      { x: 204, y: 150 },
+      { x: 206, y: 150 },
+      { x: 208, y: 150 },
+    ];
+    const res2 = repairLegCrossovers(spiked, cleanRight);
+    expect(res2.spikesFixed).toBe(1);
+    expect(res2.left[2]!.x).toBeCloseTo(104, 1);
+    expect(res2.left[2]!.y).toBeCloseTo(180, 1);
+  });
+});
+
+describe('fitSlopedGroundLine', () => {
+  it('fits a tilted ground floor accurately despite airborne swing outliers', () => {
+    // True floor: y = 178 + 0.01 * x (~0.57 deg tilt)
+    const pts = [];
+    for (let x = 50; x <= 1200; x += 50) {
+      pts.push({ x, y: 178 + 0.01 * x });
+    }
+    // Add airborne points 25-40px above the floor (smaller Y)
+    for (let x = 100; x <= 1100; x += 200) {
+      pts.push({ x, y: 178 + 0.01 * x - 35 });
+    }
+    const line = fitSlopedGroundLine(pts)!;
+    expect(line).not.toBeNull();
+    expect(line.a).toBeCloseTo(178, 0);
+    expect(line.b).toBeCloseTo(0.01, 3);
+    expect(line.tiltDeg).toBeCloseTo(0.57, 1);
+  });
+});
+
+describe('validateSprintMetrics', () => {
+  it('produces zero warnings for biomechanically valid sprint contacts at 120 fps', () => {
+    const contacts = [
+      { foot: 'left' as const, contactFrame: 10, liftFrame: 24, contactTime: 0.115, flightTimeBefore: 0, stepLength: null, strideLength: null, stepFrequency: null, contactLength: 0.95, comDistance: 0.28 },
+      { foot: 'right' as const, contactFrame: 38, liftFrame: 51, contactTime: 0.108, flightTimeBefore: 0.117, stepLength: 2.05, strideLength: null, stepFrequency: 4.29, contactLength: 0.92, comDistance: 0.30 },
+      { foot: 'left' as const, contactFrame: 66, liftFrame: 79, contactTime: 0.105, flightTimeBefore: 0.125, stepLength: 2.10, strideLength: 4.15, stepFrequency: 4.29, contactLength: 0.91, comDistance: 0.29 },
+    ];
+    const comSpeed = Array(90).fill(8.9); // SL * SF ≈ 2.075 * 4.29 = 8.90 m/s
+    const warnings = validateSprintMetrics({ contacts, comSpeed, fps: 120, calibrated: true });
+    expect(warnings).toHaveLength(0);
+  });
+
+  it('flags bad calibration (impossible speed & step length), missed steps, and low fps', () => {
+    const contacts = [
+      { foot: 'left' as const, contactFrame: 5, liftFrame: 10, contactTime: 0.16, flightTimeBefore: 0, stepLength: null, strideLength: null, stepFrequency: null, contactLength: 0.9, comDistance: 0.2 },
+      { foot: 'left' as const, contactFrame: 22, liftFrame: 27, contactTime: 0.16, flightTimeBefore: 0.25, stepLength: 4.2, strideLength: 4.2, stepFrequency: 2.0, contactLength: 1.0, comDistance: 0.2 },
+    ];
+    const comSpeed = Array(40).fill(15.2); // exceeds 13 m/s WR
+    const warnings = validateSprintMetrics({ contacts, comSpeed, fps: 30, calibrated: true });
+    const metrics = warnings.map((w) => w.metric);
+    expect(metrics).toContain('sequence');
+    expect(metrics).toContain('flight');
+    expect(metrics).toContain('stepLength');
+    expect(metrics).toContain('stepFrequency');
+    expect(metrics).toContain('speed');
+    expect(metrics).toContain('fps');
   });
 });

@@ -111,7 +111,9 @@ export function useVideoPlayback(resetAll: (meta: VideoMeta) => void) {
 
   const seekToFrame = useCallback(
     (frame: number, total: number) => {
-      setCurrentFrame(Math.max(0, Math.min(frame, total - 1)));
+      const clamped = Math.max(0, Math.min(frame, Math.max(0, total - 1)));
+      currentFrameRef.current = clamped;
+      setCurrentFrame(clamped);
       setVideoEnded(false);
     },
     [],

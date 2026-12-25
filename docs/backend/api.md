@@ -1,28 +1,32 @@
 # API Reference
 
-The backend exposes two HTTP endpoints.
+The backend exposes three HTTP endpoints on `http://127.0.0.1:8000` by default.
 
 ---
 
 ## `GET /health`
 
-Readiness probe. Returns immediately once the server is up and the model is warmed up.
+Readiness probe returning server status, active hardware accelerator, and available pose presets.
 
-**Response**
+**Response (`200 OK`)**
 
 ```json
-{ "status": "ok" }
+{
+  "status": "ok",
+  "device": "dml",
+  "provider": "DmlExecutionProvider",
+  "default_preset": "accurate",
+  "presets": ["fast", "accurate", "wholebody"]
+}
 ```
 
-**Usage**
-
-The frontend polls this endpoint on page load until it receives a `200` response before enabling the upload button. This handles the cold-start delay when model weights are being loaded or downloaded.
+The frontend polls `/health` every 5 seconds on mount until it receives `200 OK`, then displays the active accelerator badge (`GPU · DirectML`, `GPU · CUDA`, `GPU · CoreML`, or `CPU`).
 
 ---
 
-## `POST /infer/video`
+## `POST /video/frames`
 
-Runs Wholebody3d pose estimation on every frame of the uploaded video and streams results as Server-Sent Events.
+Decodes exact sequential frames `0..N-1` with OpenCV (matching the exact frame sequence used by `/infer/video`), JPEG-encodes them in parallel, and returns a compact binary `SLFB` v1 bundle for frame-exact frontend playback and scrubbing.
 
 **Request**
 
@@ -31,101 +35,95 @@ Content-Type: multipart/form-data
 Body: file=<video file>
 ```
 
-The file field must be named `file`. Any video format supported by OpenCV is accepted (MP4, MOV, AVI, etc.).
+**Responses**
 
-**Response**
+- **`200 OK` (`application/octet-stream`)** — Binary `SLFB` v1 pack:
+  - Header (28 bytes, little-endian `<4sIIIId`): `magic="SLFB"`, `version=1`, `total_frames`, `width`, `height`, `fps`
+  - Length table (`4 × total_frames` bytes, `<I` per frame): byte length of each JPEG frame
+  - Payload: concatenated JPEG bytes for frames `0..N-1`
+- **`204 No Content`** — Clip exceeds `SPRINTLAB_MAX_BUFFER_FRAMES` (default `1200`); frontend falls back seamlessly to `<video>` + `requestVideoFrameCallback`.
+- **`400` / `413`** — Disallowed extension, empty file, unreadable video, or file larger than `SPRINTLAB_MAX_UPLOAD_MB`.
+
+---
+
+## `POST /infer/video`
+
+Runs two-pass single-athlete tracking and batched 2D pose estimation, streaming progress and final keypoints as Server-Sent Events.
+
+**Query Parameters**
+
+| Parameter | Default | Values |
+| --- | --- | --- |
+| `preset` | `accurate` | `fast`, `accurate`, `wholebody` |
+
+**Request**
 
 ```
-Content-Type: text/event-stream
+Content-Type: multipart/form-data
+Body: file=<video file>
 ```
 
-The response body is a stream of SSE events. Each event is a line of the form:
+Allowed extensions: `.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.m4v`. Invalid preset, extension, empty file, or unreadable video returns HTTP `400`; uploads exceeding `SPRINTLAB_MAX_UPLOAD_MB` return HTTP `413`.
 
-```
-data: <JSON>\n\n
-```
+**Response (`text/event-stream`)**
+
+Each SSE event is formatted as `data: <JSON>\n\n`.
 
 ### Progress event
 
-Emitted after each frame is processed.
+Throttled to ~12 updates/sec (plus final 100%).
 
 ```json
 {
   "type": "progress",
-  "frame": 42,
-  "total": 299,
-  "pct": 14.0,
-  "fps": 12.3,
-  "elapsed": 3.4,
-  "eta": 20.8
+  "phase": "pose",
+  "frame": 47,
+  "total": 69,
+  "pct": 72.1,
+  "fps": 69.4,
+  "elapsed": 0.7,
+  "eta": 0.3
 }
 ```
 
 | Field | Type | Description |
-|---|---|---|
-| `frame` | `int` | Zero-based index of the frame just processed |
-| `total` | `int` | Total number of frames in the video |
-| `pct` | `float` | Percentage complete (0–100) |
-| `fps` | `float` | Current inference throughput (frames per second) |
-| `elapsed` | `float` | Seconds elapsed since inference started |
+| --- | --- | --- |
+| `phase` | `string` | `"tracking"` (Pass 1, `0–15%`) or `"pose"` (Pass 2, `15–100%`) |
+| `frame` | `int` | Zero-based index of the latest processed frame |
+| `total` | `int` | Last frame index (`total_frames - 1`) |
+| `pct` | `float` | Overall completion percentage (`0–100`) |
+| `fps` | `float` | Current throughput (frames per second) |
+| `elapsed` | `float` | Elapsed seconds |
 | `eta` | `float` | Estimated seconds remaining |
 
 ### Result event
 
-Emitted once, after all frames have been processed.
+Emitted once after all frames complete.
 
 ```json
 {
   "type": "result",
-  "fps": 120.0,
-  "frame_width": 1920,
-  "frame_height": 1080,
-  "total_frames": 300,
-  "n_kpts": 133,
-  "frames": [[...], [...], ...]
+  "fps": 30.0,
+  "frame_width": 1274,
+  "frame_height": 304,
+  "total_frames": 70,
+  "n_kpts": 23,
+  "preset": "accurate",
+  "device": "dml",
+  "frames": [[...], [...]]
 }
 ```
 
-| Field | Type | Description |
-|---|---|---|
-| `fps` | `float` | Video frame rate from container metadata |
-| `frame_width` | `int` | Inference frame width (pixels) |
-| `frame_height` | `int` | Inference frame height (pixels) |
-| `total_frames` | `int` | Number of frames in `frames` array |
-| `n_kpts` | `int` | Number of keypoints per person (133 for Wholebody3d) |
-| `frames` | `float[][]` | Per-frame keypoint data (see below) |
+### Frame data format (2D-only)
 
-### Frame data format
-
-Each element of `frames` is a flat `float[]` of length `n_kpts × 6`:
+Each element of `frames` is a flat `float[]` of length **`n_kpts × 3`**:
 
 ```
-Index 0           … n_kpts×3 - 1    2D section
-Index n_kpts×3    … n_kpts×6 - 1    3D section
+[ x0, y0, s0,  x1, y1, s1,  ...  xN, yN, sN ]
 ```
 
-**2D section** (`n_kpts × 3` values): `[x0, y0, s0, x1, y1, s1, ...]`
+- `x`, `y` — inference-frame pixel coordinates (rounded to 2 decimals)
+- `s` — confidence score in `[0, 1]` (rounded to 4 decimals)
+- `n_kpts` — `23` for `fast`/`accurate` (Halpe-26 body+feet remapped to canonical COCO indices `0–22`), `133` for `wholebody`
 
-- `x`, `y` — keypoint coordinates in inference-frame pixels
-- `s` — confidence score in `[0, 1]`
-
-**3D section** (`n_kpts × 3` values): `[x0, y0, z0, x1, y1, z1, ...]`
-
-- 3D coordinates in the model's local coordinate system
-- SprintLab currently uses only the 2D section for metric computation
-
-### No-detection frame
-
-If the model finds no person in a frame, a zero-filled array of the expected length is returned:
-
-```python
-flat = [0.0] * (n_kpts * 3 + n_kpts * 3)
-```
-
-The frontend handles this gracefully — zero-confidence keypoints are filtered out by the `score ≥ 0.35` threshold.
-
----
-
-## Error handling
-
-If OpenCV fails to open the video file, the stream will terminate without a `result` event. The frontend detects this (result event never arrives) and shows an error state.
+Frames where the athlete is off-screen return `[0.0] * (n_kpts * 3)`.

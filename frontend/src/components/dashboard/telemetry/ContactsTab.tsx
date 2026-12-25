@@ -1,7 +1,9 @@
 // ── Ground contact table ───────────────────────────────────────────────────────
-import { Fragment, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info } from 'lucide-react';
 import { SectionHead } from './SectionHead';
-import type { GroundContactEvent } from '../useSprintMetrics';
+import type { GroundContactEvent, SanityWarning } from '../useSprintMetrics';
+import type { SanityMetricKey } from '../sprintMath';
 
 export function ContactsTab({
   contacts,
@@ -9,6 +11,7 @@ export function ContactsTab({
   frontSideRatio,
   armRom,
   asymmetry,
+  sanityWarnings = [],
   onDelete,
   onEdit,
 }: {
@@ -28,6 +31,7 @@ export function ContactsTab({
     contactLength: number | null;
     shoulderRom: number | null;
   };
+  sanityWarnings?: SanityWarning[];
   onDelete?: ((id: string) => void) | null;
   onEdit?:
     | ((id: string, contactFrame: number, liftFrame: number) => void)
@@ -38,6 +42,21 @@ export function ContactsTab({
     field: 'start' | 'end';
     value: string;
   } | null>(null);
+  const [showQA, setShowQA] = useState(false);
+
+  const cellWarnings = useMemo(() => {
+    const map = new Map<number, Map<SanityMetricKey, SanityWarning>>();
+    for (const w of sanityWarnings) {
+      if (w.stepIndex === undefined) continue;
+      let inner = map.get(w.stepIndex);
+      if (!inner) {
+        inner = new Map();
+        map.set(w.stepIndex, inner);
+      }
+      inner.set(w.metric, w);
+    }
+    return map;
+  }, [sanityWarnings]);
 
   if (!contacts.length)
     return (
@@ -50,13 +69,35 @@ export function ContactsTab({
   const L = '#4ade80',
     R = '#fb923c';
 
-  // Symmetry summary
+  const issueWarnings = sanityWarnings.filter((w) => w.severity !== 'info');
+  const errorCount = issueWarnings.filter((w) => w.severity === 'error').length;
+  const infoWarnings = sanityWarnings.filter((w) => w.severity === 'info');
+
+  const cellClass = (stepIdx: number, metric: SanityMetricKey, fallback: string) => {
+    const w = cellWarnings.get(stepIdx)?.get(metric);
+    if (!w) return fallback;
+    return w.severity === 'error'
+      ? 'text-red-400 font-semibold'
+      : 'text-amber-400 font-semibold';
+  };
+  const cellTitle = (stepIdx: number, metric: SanityMetricKey) =>
+    cellWarnings.get(stepIdx)?.get(metric)?.message;
+
+  // Symmetry summary (exclude clip-edge truncated steps from GCT averages when possible)
   const lContacts = contacts.filter((c) => c.foot === 'left');
   const rContacts = contacts.filter((c) => c.foot === 'right');
   const avg = (arr: number[]) =>
     arr.length ? arr.reduce((a, b) => a + b) / arr.length : 0;
-  const lGCT = avg(lContacts.map((c) => c.contactTime)) * 1000;
-  const rGCT = avg(rContacts.map((c) => c.contactTime)) * 1000;
+  const lGctSrc =
+    lContacts.filter((c) => !c.truncated).length > 0
+      ? lContacts.filter((c) => !c.truncated)
+      : lContacts;
+  const rGctSrc =
+    rContacts.filter((c) => !c.truncated).length > 0
+      ? rContacts.filter((c) => !c.truncated)
+      : rContacts;
+  const lGCT = avg(lGctSrc.map((c) => c.contactTime)) * 1000;
+  const rGCT = avg(rGctSrc.map((c) => c.contactTime)) * 1000;
   const lFT =
     avg(lContacts.map((c) => c.flightTimeBefore).filter((t) => t > 0)) * 1000;
   const rFT =
@@ -94,6 +135,60 @@ export function ContactsTab({
 
   return (
     <div>
+      {/* Automated Biomechanics Sanity Check Banner */}
+      <div className="border-b border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-[11px] font-mono">
+        {issueWarnings.length === 0 ? (
+          <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 size={12} className="shrink-0" />
+            <span>All step metrics within sprint norms</span>
+          </div>
+        ) : (
+          <div>
+            <button
+              onClick={() => setShowQA((v) => !v)}
+              className={`w-full flex items-center gap-1.5 text-left cursor-pointer ${
+                errorCount > 0 ? 'text-red-400' : 'text-amber-400'
+              }`}
+            >
+              {showQA ? (
+                <ChevronDown size={12} className="shrink-0" />
+              ) : (
+                <ChevronRight size={12} className="shrink-0" />
+              )}
+              <AlertTriangle size={12} className="shrink-0" />
+              <span>
+                {issueWarnings.length} sanity{' '}
+                {issueWarnings.length === 1 ? 'check' : 'checks'} flagged — click to{' '}
+                {showQA ? 'hide' : 'review'}
+              </span>
+            </button>
+            {showQA && (
+              <ul className="mt-1.5 pl-4 space-y-1 text-[10px] leading-snug">
+                {issueWarnings.map((w) => (
+                  <li
+                    key={w.id}
+                    className={
+                      w.severity === 'error' ? 'text-red-400' : 'text-amber-300'
+                    }
+                  >
+                    • {w.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {infoWarnings.map((w) => (
+          <div
+            key={w.id}
+            className="mt-1 flex items-center gap-1.5 text-[10px] text-zinc-500"
+          >
+            <Info size={10} className="shrink-0" />
+            <span>{w.message}</span>
+          </div>
+        ))}
+      </div>
+
       {/* Symmetry summary */}
       <SectionHead label="Symmetry & Asymmetry (ASI)" color="#38bdf8" />
       <div className="grid grid-cols-4 text-xs font-mono">
@@ -115,8 +210,18 @@ export function ContactsTab({
         </div>
         {(
           [
-            ['GCT avg', `${lGCT.toFixed(0)}ms`, `${rGCT.toFixed(0)}ms`, asymmetry?.gct],
-            ['Flight avg', `${lFT.toFixed(0)}ms`, `${rFT.toFixed(0)}ms`, asymmetry?.flight],
+            [
+              'GCT avg',
+              lGctSrc.length ? `${lGCT.toFixed(0)}ms` : '—',
+              rGctSrc.length ? `${rGCT.toFixed(0)}ms` : '—',
+              asymmetry?.gct,
+            ],
+            [
+              'Flight avg',
+              lFT > 0 ? `${lFT.toFixed(0)}ms` : '—',
+              rFT > 0 ? `${rFT.toFixed(0)}ms` : '—',
+              asymmetry?.flight,
+            ],
             [
               'Step avg',
               lSL > 0 ? `${lSL.toFixed(2)}${unit}` : '—',
@@ -230,6 +335,7 @@ export function ContactsTab({
           <tbody>
             {contacts.map((c, i) => {
               const color = c.foot === 'left' ? L : R;
+              const seqWarn = cellTitle(i, 'sequence');
               return (
                 <tr
                   key={c.id ?? i}
@@ -241,8 +347,10 @@ export function ContactsTab({
                   <td
                     className="px-1.5 py-0.5 font-bold tabular-nums"
                     style={{ color }}
+                    title={seqWarn}
                   >
                     {c.foot === 'left' ? 'L' : 'R'}
+                    {seqWarn && <span className="text-amber-400 ml-0.5">!</span>}
                   </td>
                   {/* Inline-editable contact frame (In) */}
                   <td className="px-1 py-0.5 tabular-nums text-zinc-500">
@@ -342,25 +450,45 @@ export function ContactsTab({
                       </span>
                     )}
                   </td>
-                  <td className="px-1.5 py-0.5 tabular-nums text-sky-500">
+                  <td
+                    className={`px-1.5 py-0.5 tabular-nums ${cellClass(i, 'gct', 'text-sky-500')}`}
+                    title={
+                      c.truncated
+                        ? 'Clipped at video boundary — excluded from GCT avg'
+                        : cellTitle(i, 'gct')
+                    }
+                  >
                     {(c.contactTime * 1000).toFixed(0)}ms
+                    {c.truncated && <span className="text-zinc-500">*</span>}
                   </td>
-                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                  <td
+                    className={`px-1.5 py-0.5 tabular-nums ${cellClass(i, 'flight', 'text-zinc-500')}`}
+                    title={cellTitle(i, 'flight')}
+                  >
                     {c.flightTimeBefore > 0.01
                       ? `${(c.flightTimeBefore * 1000).toFixed(0)}ms`
                       : '—'}
                   </td>
-                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                  <td
+                    className={`px-1.5 py-0.5 tabular-nums ${cellClass(i, 'stepLength', 'text-zinc-500')}`}
+                    title={cellTitle(i, 'stepLength')}
+                  >
                     {c.stepLength !== null
                       ? `${c.stepLength.toFixed(calibrated ? 2 : 0)}${unit}`
                       : '—'}
                   </td>
-                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                  <td
+                    className={`px-1.5 py-0.5 tabular-nums ${cellClass(i, 'strideLength', 'text-zinc-500')}`}
+                    title={cellTitle(i, 'strideLength')}
+                  >
                     {c.strideLength != null
                       ? `${c.strideLength.toFixed(calibrated ? 2 : 0)}${unit}`
                       : '—'}
                   </td>
-                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                  <td
+                    className={`px-1.5 py-0.5 tabular-nums ${cellClass(i, 'contactLength', 'text-zinc-500')}`}
+                    title={cellTitle(i, 'contactLength')}
+                  >
                     {c.contactLength != null
                       ? `${c.contactLength.toFixed(2)}${unit}`
                       : '—'}
@@ -378,12 +506,18 @@ export function ContactsTab({
                   <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
                     {c.rsiSprint != null ? c.rsiSprint.toFixed(2) : '—'}
                   </td>
-                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                  <td
+                    className={`px-1.5 py-0.5 tabular-nums ${cellClass(i, 'stepFrequency', 'text-zinc-500')}`}
+                    title={cellTitle(i, 'stepFrequency')}
+                  >
                     {c.stepFrequency !== null
                       ? `${c.stepFrequency.toFixed(2)}Hz`
                       : '—'}
                   </td>
-                  <td className="px-1.5 py-0.5 tabular-nums text-zinc-500">
+                  <td
+                    className={`px-1.5 py-0.5 tabular-nums ${cellClass(i, 'comDistance', 'text-zinc-500')}`}
+                    title={cellTitle(i, 'comDistance')}
+                  >
                     {c.comDistance !== null
                       ? `${c.comDistance > 0 ? '+' : ''}${c.comDistance.toFixed(calibrated ? 2 : 0)}${unit}`
                       : '—'}

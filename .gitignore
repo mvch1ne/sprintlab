@@ -20,5 +20,3 @@ backend/build_tmp/
 # VitePress built output (deployed by CI, not committed)
 docs/.vitepress/dist/
 docs/.vitepress/cache/
-
-.claude

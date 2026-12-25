@@ -16,7 +16,7 @@ import type { LandmarkDef } from './PoseEngine/poseConfig';
 import { TrimCropPanel } from './TrimAndCrop/TrimCropPanel';
 import { CropOverlay } from './TrimAndCrop/CropOverlay';
 import { useExport } from './videoUtilities/useExport';
-import { useStatus } from './StatusBar/StatusContext';
+import { useStatusActions } from './StatusBar/StatusContext';
 import { useVideoContext, useSetCurrentFrame } from '../VideoContext';
 import { usePose } from '../PoseContext';
 import { useUI } from '../UIContext';
@@ -36,6 +36,7 @@ import {
 // ── Hooks ─────────────────────────────────────────────────────────────────────
 import { useVideoPlayback } from '../../../hooks/useVideoPlayback';
 import type { VideoMeta } from '../../../hooks/useVideoPlayback';
+import { useFrameBuffer } from '../../../hooks/useFrameBuffer';
 import { useZoomPan } from '../../../hooks/useZoomPan';
 import { useCalibration } from '../../../hooks/useCalibration';
 import { useMeasurements } from '../../../hooks/useMeasurements';
@@ -57,6 +58,10 @@ export const Viewport = () => {
   const [sprintFinish, setSprintFinish] = useState<SprintMarker | null>(null);
   const [pendingDirection, setPendingDirection] = useState<'ltr' | 'rtl' | null>(null);
   const [landmarkVisibility, setLandmarkVisibility] = useState<Record<number, boolean>>(buildDefaultVisibility);
+  const allHiddenVisibility = useMemo(
+    () => Object.fromEntries(LANDMARKS.map((l) => [l.index, false])),
+    [],
+  );
   const [renderedFrame, setRenderedFrame] = useState(0);
   const poseDrawRef = useRef<((kp: Keypoint[]) => void) | null>(null);
 
@@ -92,9 +97,26 @@ export const Viewport = () => {
     useCallback((meta: VideoMeta) => resetAllRef.current(meta), []),
   );
 
+  // ── Frame-exact ImageBitmap buffer (OpenCV frames from local backend) ───
+  const { frameBuffer } = useFrameBuffer(
+    video.videoMeta?.src,
+    video.videoMeta?.title,
+    backendReachable,
+  );
+
   // ── Derived frame values ────────────────────────────────────────────────
-  const fps = poseFps > 0 ? poseFps : (video.videoMeta?.fps ?? 30);
-  const totalFrames = poseTotalFrames > 0 ? poseTotalFrames : (video.videoMeta?.totalFrames ?? 0);
+  const fps =
+    poseFps > 0
+      ? poseFps
+      : frameBuffer
+        ? frameBuffer.fps
+        : (video.videoMeta?.fps ?? 30);
+  const totalFrames =
+    poseTotalFrames > 0
+      ? poseTotalFrames
+      : frameBuffer
+        ? frameBuffer.totalFrames
+        : (video.videoMeta?.totalFrames ?? 0);
   const currentTime = totalFrames > 0 ? video.currentFrame / fps : 0;
 
   // ── VideoContext (read sprintDirection early for metrics) ──────────────
@@ -137,9 +159,11 @@ export const Viewport = () => {
     fps,
     calibration: cal.calibration,
     poseFrameW,
+    poseFrameH,
     sprintStart,
     com: metrics?.com,
     flipH,
+    sprintDirection,
   });
 
   // ── CoM ─────────────────────────────────────────────────────────────────
@@ -364,7 +388,7 @@ export const Viewport = () => {
   }, [cmds]);
 
   // ── Status bar ─────────────────────────────────────────────────────────
-  const { set: setStatus, clear: clearStatus } = useStatus();
+  const { set: setStatus, clear: clearStatus } = useStatusActions();
 
   useEffect(() => {
     if (!video.videoMeta) { clearStatus('video'); clearStatus('fps'); clearStatus('frame'); return; }
@@ -691,6 +715,7 @@ export const Viewport = () => {
                 playbackRate={video.playbackRate}
                 isPlaying={video.isPlaying}
                 skeletonOnly={viewMode !== 'video' && viewMode !== 'analytics'}
+                frameBuffer={frameBuffer}
                 onFrameChange={video.setCurrentFrame}
                 onRenderedFrame={setRenderedFrame}
                 onEnded={video.onEnded}
@@ -713,7 +738,7 @@ export const Viewport = () => {
                 videoNatWidth={video.videoMeta.width}
                 videoNatHeight={video.videoMeta.height}
                 visibilityMap={skeletonHidden && viewMode === 'video'
-                  ? Object.fromEntries(LANDMARKS.map((l) => [l.index, false]))
+                  ? allHiddenVisibility
                   : landmarkVisibility}
                 showLabels={true}
                 viewMode={viewMode}

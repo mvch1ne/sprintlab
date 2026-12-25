@@ -6,12 +6,20 @@ import {
 
 export function IconBtn({
   onClick,
+  onPointerDown,
+  onPointerUp,
+  onPointerLeave,
+  onPointerCancel,
   tooltip,
   children,
   disabled = false,
   active = false,
 }: {
   onClick: () => void;
+  onPointerDown?: () => void;
+  onPointerUp?: () => void;
+  onPointerLeave?: () => void;
+  onPointerCancel?: () => void;
   tooltip: string;
   children: React.ReactNode;
   disabled?: boolean;
@@ -22,6 +30,10 @@ export function IconBtn({
       <TooltipTrigger asChild>
         <button
           onClick={onClick}
+          onPointerDown={onPointerDown}
+          onPointerUp={onPointerUp}
+          onPointerLeave={onPointerLeave}
+          onPointerCancel={onPointerCancel}
           disabled={disabled}
           className={`
             flex items-center justify-center w-7 h-7 rounded-sm

@@ -15,5 +15,5 @@
 - **Annotation Layer** — Frame-pinned drawing tools (pen, arrow, circle, text) with PNG export.
 - **Split-View Comparison** — Side-by-side / overlay dual-video mode with synced playback and telemetry diff.
 - **Detachable Panels** — Electron pop-out windows for Telemetry / Timeline on secondary monitors.
-- **Full 3D Keypoint Utilisation & Multi-Person Tracking** — Leverage Wholebody3d 3D coordinates (pelvic rotation, step width, arm swing depth) and multi-athlete selection.
+- **Interactive Multi-Athlete Selection & Optional 3D Depth** — Click-to-select target athlete in crowded multi-sprinter races and optional 3D depth metrics (pelvic rotation, step width, arm swing depth).
 - **Multi-Camera Stitching** — Synchronised multi-camera coverage for full 100 m race profiles.
