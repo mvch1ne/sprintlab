@@ -86,12 +86,18 @@ export function useSprintMarkers(opts: {
         contactFrame: m.contactFrame,
         liftFrame: lift,
         contactTime: (lift - m.contactFrame) / fps,
+        flightTime: null,
         flightTimeBefore: 0,
+        stepTime: null,
+        swingTime: null,
+        strideTime: null,
         contactSite: m.contactSite,
         comAtContact,
         comDistance,
         stepLength: null,
         stepFrequency: null,
+        stepVelocity: null,
+        stanceRatio: null,
       };
     });
 
@@ -153,8 +159,16 @@ export function useSprintMarkers(opts: {
       ...metrics.asymmetry,
       gct: asymmetryIndex(sideAvg(lGct), sideAvg(rGct)),
       flight: asymmetryIndex(
-        sideAvg(lC.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
-        sideAvg(rC.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
+        sideAvg(lC.flatMap((c) => (c.flightTime != null && c.flightTime > 0 ? [c.flightTime] : []))),
+        sideAvg(rC.flatMap((c) => (c.flightTime != null && c.flightTime > 0 ? [c.flightTime] : []))),
+      ),
+      swing: asymmetryIndex(
+        sideAvg(lC.flatMap((c) => (c.swingTime != null && c.swingTime > 0 ? [c.swingTime] : []))),
+        sideAvg(rC.flatMap((c) => (c.swingTime != null && c.swingTime > 0 ? [c.swingTime] : []))),
+      ),
+      stepTime: asymmetryIndex(
+        sideAvg(lC.flatMap((c) => (c.stepTime != null && c.stepTime > 0 ? [c.stepTime] : []))),
+        sideAvg(rC.flatMap((c) => (c.stepTime != null && c.stepTime > 0 ? [c.stepTime] : []))),
       ),
       stepLength: asymmetryIndex(
         sideAvg(lC.flatMap((c) => (c.stepLength !== null ? [c.stepLength] : []))),
@@ -173,13 +187,33 @@ export function useSprintMarkers(opts: {
       calibrated: !!calibration,
     });
 
+    const flightTimes = gc.flatMap((c) =>
+      c.flightTime != null && c.flightTime > 0 ? [c.flightTime] : [],
+    );
+    const stepTimes = gc.flatMap((c) =>
+      c.stepTime != null && c.stepTime > 0 ? [c.stepTime] : [],
+    );
+    const swingTimes = gc.flatMap((c) =>
+      c.swingTime != null && c.swingTime > 0 ? [c.swingTime] : [],
+    );
+    const strideTimes = gc.flatMap((c) =>
+      c.strideTime != null && c.strideTime > 0 ? [c.strideTime] : [],
+    );
+    const dutyFactors = gc.flatMap((c) =>
+      !c.truncated && c.dutyFactor != null ? [c.dutyFactor] : [],
+    );
+
     return {
       ...metrics,
       groundContacts: gc,
       asymmetry,
       sanityWarnings,
       avgContactTime: _avg(gctSrc.map((c) => c.contactTime)),
-      avgFlightTime: _avg(gc.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
+      avgFlightTime: _avg(flightTimes),
+      avgStepTime: stepTimes.length ? _avg(stepTimes) : null,
+      avgSwingTime: swingTimes.length ? _avg(swingTimes) : null,
+      avgStrideTime: strideTimes.length ? _avg(strideTimes) : null,
+      avgDutyFactor: dutyFactors.length ? _avg(dutyFactors) : null,
       avgStepLength: (() => {
         const sl = gc.flatMap((c) => (c.stepLength !== null ? [c.stepLength] : []));
         return sl.length ? _avg(sl) : null;

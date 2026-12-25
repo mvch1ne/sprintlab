@@ -416,4 +416,45 @@ describe('validateSprintMetrics', () => {
     expect(metrics).toContain('speed');
     expect(metrics).toContain('fps');
   });
+
+  it('flags out-of-range swingTime and stride dutyFactor while honoring step-owned flightTime', () => {
+    const contacts = [
+      {
+        foot: 'left' as const,
+        contactFrame: 10,
+        liftFrame: 22,
+        contactTime: 0.1,
+        flightTime: 0.26, // exceeds 220 ms
+        swingTime: 0.62, // exceeds 550 ms
+        dutyFactor: 0.11, // below 14%
+        stepLength: 2.1,
+        stepFrequency: 4.5,
+        contactLength: 0.9,
+        comDistance: 0.25,
+      },
+      {
+        foot: 'right' as const,
+        contactFrame: 50,
+        liftFrame: 62,
+        contactTime: 0.1,
+        flightTime: 0.12,
+        swingTime: 0.20, // below 250 ms
+        dutyFactor: 0.52, // above 45%
+        stepLength: 2.1,
+        stepFrequency: 4.5,
+        contactLength: 0.9,
+        comDistance: 0.25,
+      },
+    ];
+    const warnings = validateSprintMetrics({
+      contacts,
+      comSpeed: Array(70).fill(9.45),
+      fps: 120,
+      calibrated: true,
+    });
+    const metrics = warnings.map((w) => w.metric);
+    expect(metrics).toContain('flight');
+    expect(metrics).toContain('swing');
+    expect(metrics).toContain('dutyFactor');
+  });
 });

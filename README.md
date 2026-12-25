@@ -423,63 +423,71 @@ Draw a line on the video over a known distance (e.g., the sprint lane markings),
 
 ### 3. Metrics Computation
 
-Once inference finishes, `useSprintMetrics` runs a single pass over all frames using the keypoints stored in `VideoContext`. All pure math (angle calculations, smoothing, differentiation) lives in `sprintMath.ts`. The hook:
+Once inference finishes, `useSprintMetrics` runs over all frames using the keypoints stored in `VideoContext`. All pure math lives in `sprintMath.ts`. The hook:
 
-1. Extracts per-landmark point series for every body part
-2. Detects ground contacts by tracking the lowest foot point relative to its vertical range (10% threshold)
-3. Computes interior angles at each joint using `angleDeg`
-4. Computes segment inclinations (torso, shin) using `segInclineDeg`
-5. Computes thigh angle from downward vertical using `segAngleDeg`
-6. Applies box smoothing and central-difference differentiation for velocity and acceleration
-7. Builds the CoM trajectory and integrates speed to get distance
+1. Extracts per-landmark point series (`score ≥ 0.35`) and runs `repairLegCrossovers` to fix 1-frame left/right swaps and glitches
+2. Fits a shared sloped ground line (`fitSlopedGroundLine`) and detects contacts via dual-cue height + foot-velocity pinning, Catmull-Rom sub-frame crossings, and median stance sites
+3. Decomposes every push-off into both the **Step Cycle** (`GCT + Flight = Step T`) and the **Single-Leg Stride Cycle** (`GCT + Swing = Stride T`, formal stride `Duty Factor`)
+4. Computes interior joint angles (`angleDeg`), anatomical trunk & shin inclinations (`segInclineDeg`), and forward-normalized thigh angles (`segAngleDeg`, `+` = front-side), smoothed with Kalman+RTS and FPS-adaptive cubic Savitzky-Golay
+5. Builds the 12-segment de Leva CoM trajectory with monotonic pre-filtering, Reinsch cubic smoothing spline velocity/acceleration, fly-zone integral QA, and optional Samozino/Morin Force-Velocity profiling
+6. Validates all metrics against published sprint norms via `validateSprintMetrics`
 
 ### 4. Telemetry
 
-The Telemetry panel reads from `VideoContext` and renders sparklines for every metric. A playhead line tracks the current video frame in real time. The Steps tab shows the ground contact events table — rows are selectable and editable, and new contacts can be added manually.
+The Telemetry panel reads from `VideoContext` and renders interactive sparklines, grouped Step/Stride tables, and rich hover/click tooltips for every metric — each linking directly to the [Sprint Biomechanics & Optimization Guide](https://mvch1ne.github.io/sprintlab/biomechanics).
 
 ---
 
 ## Metrics Reference
 
-### Ground Contacts
+See the full [Sprint Biomechanics & Optimization Guide](https://mvch1ne.github.io/sprintlab/biomechanics) for coaching norms, formulas, and a diagnostic decision matrix.
 
-| Metric            | Description                                                                              |
-| ----------------- | ---------------------------------------------------------------------------------------- |
-| Contact time      | Duration from touchdown to liftoff (s)                                                   |
-| Flight time       | Airborne duration before this contact (s)                                                |
-| Step length       | Horizontal distance to previous touchdown of either foot (m, requires calibration)       |
-| Step frequency    | 1 / step cycle time (Hz)                                                                 |
-| Foot–CoM distance | Signed horizontal offset: foot X − hip-midpoint X at touchdown (m, requires calibration) |
+### Ground Contacts (Step Cycle & Single-Leg Stride Cycle)
+
+| Metric | Description |
+| --- | --- |
+| Ground Contact Time (`GCT`) | Stance duration from touchdown to liftoff: `(TO_i − TD_i) / fps` |
+| Aerial Flight Time (`Flight`) | Zero-contact airborne time immediately after push-off `i`: `(TD_{i+1} − TO_i) / fps` |
+| Step Time (`Step T`) | Full alternating step duration: `GCT + Flight = (TD_{i+1} − TD_i) / fps` |
+| Step Frequency (`Freq`) | Cadence: `1 / Step T` (Hz) |
+| Swing Time (`Swing`) | Exact time this specific leg is off the ground: `(TD_nextSame − TO_i) / fps` |
+| Stride Time (`Stride T`) | Full single-leg cycle duration: `GCT + Swing = (TD_nextSame − TD_i) / fps` |
+| Stride Duty Factor (`Duty`) | Formal gait duty factor: `GCT / Stride T` (~19–25% at max V) |
+| Step / Stride Length | Horizontal ground distance to next alternating (`Step L`) or same-foot (`Stride L`) touchdown |
+| Contact Length / Flight Dist | CoM horizontal travel during stance (`C.Len`) and during subsequent flight (`F.Dist`) |
+| Step Velocity (`Step V`) | Per-step horizontal speed: `Step L / Step T` (m/s) |
+| Sprint RSI (`RSI`) | Reactive strength proxy: `Flight / GCT` (`F_z / BW ≈ 1 + RSI`) |
+| Touchdown Distance (`TD Dist`) | Signed horizontal offset `(x_foot − x_CoM) × dir` at touchdown (`+` ahead, `−` behind) |
 
 ### Joint Angles (per frame)
 
 All joint angles are interior angles (0°–180°) at the named vertex.
 
-| Joint    | Vertex   | Arms                     |
-| -------- | -------- | ------------------------ |
-| Hip      | Hip      | Knee → Hip → Shoulder    |
-| Knee     | Knee     | Hip → Knee → Ankle       |
-| Ankle    | Ankle    | Knee → Ankle → Toe       |
-| Shoulder | Shoulder | Elbow → Shoulder → Hip   |
-| Elbow    | Elbow    | Shoulder → Elbow → Wrist |
-| Wrist    | Wrist    | Elbow → Wrist → (proxy)  |
+| Joint | Vertex | Arms |
+| --- | --- | --- |
+| Hip | Hip | Knee → Hip → Shoulder |
+| Knee | Knee | Hip → Knee → Ankle |
+| Ankle | Ankle | Knee → Ankle → Toe |
+| Shoulder | Shoulder | Elbow → Shoulder → Hip |
+| Elbow | Elbow | Shoulder → Elbow → Wrist |
+| Wrist | Wrist | Elbow → Wrist → Middle MCP (Wholebody mode) |
 
 ### Segment Inclinations (per frame)
 
-| Segment | Convention                                                                         |
-| ------- | ---------------------------------------------------------------------------------- |
-| Torso   | Inclination from horizontal (90° = perfectly upright, <90° = leaning forward/back) |
-| Thigh   | Signed angle from downward vertical (+ = forward of vertical, − = behind)          |
-| Shin    | Inclination from horizontal (90° = vertical shin, 0° = horizontal)                 |
+| Segment | Convention |
+| --- | --- |
+| Torso | Anatomical trunk (`hipMid → shoulderMid`) from horizontal (90° = upright, <90° = lean) |
+| Thigh | Direction-normalized from downward vertical (`+` = front-side, `−` = back-side) |
+| Shin | Inclination from horizontal (90° = vertical shin, 0° = horizontal) |
 
-### Center of Mass
+### Center of Mass & Force-Velocity
 
-| Metric       | Description                                  |
-| ------------ | -------------------------------------------- |
-| Displacement | Horizontal position relative to frame 0 (m)  |
-| Speed        | \|horizontal velocity\| (m/s)                |
-| Acceleration | d(speed)/dt (m/s²)                           |
-| Distance     | Cumulative horizontal distance travelled (m) |
+| Metric | Description |
+| --- | --- |
+| Displacement | Direction-normalized 12-segment CoM position relative to start line (m) |
+| Speed & Acceleration | Reinsch cubic smoothing spline `v(t)` (m/s) and signed `a(t)` (m/s²) |
+| Fly Zone Velocity & QA | Sub-frame fly velocity `D / t_fly` plus displacement-integral QA (`∫v dt err %`) |
+| Force-Velocity Profile | Samozino/Morin horizontal `F0` (N/kg), `V0` (m/s), `Pmax` (W/kg), and slope `S_fv` |
 
 ---
 

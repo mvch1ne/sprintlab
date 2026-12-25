@@ -1,12 +1,14 @@
 // ─── Telemetry Panel ──────────────────────────────────────────────────────────
 // Reads all state from VideoContext and PoseContext — no props needed.
 import { useState } from 'react';
+import { BookOpen, ExternalLink } from 'lucide-react';
 import { useVideoContext, useCurrentFrame } from '../VideoContext';
 import { usePose } from '../PoseContext';
 import { SectionHead } from './SectionHead';
 import { JointRow } from './JointRow';
 import { ContactsTab } from './ContactsTab';
 import { CoMTab } from './CoMTab';
+import { BIOMECHANICS_DOC_URL } from './metricCatalog';
 
 // ── Tabs ───────────────────────────────────────────────────────────────────────
 type Tab = 'steps' | 'lower' | 'upper' | 'com';
@@ -143,12 +145,13 @@ export const Telemetry = () => {
         {/* ── Lower body ──────────────────────────────────────────────── */}
         {tab === 'lower' && (
           <>
-            <SectionHead label="Hip (interior)" color={LC} />
+            <SectionHead label="Hip (interior)" color={LC} metricKey="hipAngle" />
             <JointRow
               label="Left hip"
               series={metrics.leftHip}
               frame={f}
               color={LC}
+              metricKey="hipAngle"
               onSeekToFrame={seek}
             />
             <JointRow
@@ -156,15 +159,17 @@ export const Telemetry = () => {
               series={metrics.rightHip}
               frame={f}
               color={RC}
+              metricKey="hipAngle"
               onSeekToFrame={seek}
             />
 
-            <SectionHead label="Knee (interior)" color={LC} />
+            <SectionHead label="Knee (interior)" color={LC} metricKey="kneeAngle" />
             <JointRow
               label="Left knee"
               series={metrics.leftKnee}
               frame={f}
               color={LC}
+              metricKey="kneeAngle"
               onSeekToFrame={seek}
             />
             <JointRow
@@ -172,15 +177,17 @@ export const Telemetry = () => {
               series={metrics.rightKnee}
               frame={f}
               color={RC}
+              metricKey="kneeAngle"
               onSeekToFrame={seek}
             />
 
-            <SectionHead label="Ankle (interior)" color={LC} />
+            <SectionHead label="Ankle (interior)" color={LC} metricKey="ankleAngle" />
             <JointRow
               label="Left ankle"
               series={metrics.leftAnkle}
               frame={f}
               color={LC}
+              metricKey="ankleAngle"
               onSeekToFrame={seek}
             />
             <JointRow
@@ -188,22 +195,25 @@ export const Telemetry = () => {
               series={metrics.rightAnkle}
               frame={f}
               color={RC}
+              metricKey="ankleAngle"
               onSeekToFrame={seek}
             />
 
-            <SectionHead label="Segment angles" color={LC} />
+            <SectionHead label="Segment angles" color={LC} metricKey="thighAngle" />
             <JointRow
-              label="Left thigh (from vertical)"
+              label="Left thigh (+ = front-side)"
               series={metrics.leftThigh}
               frame={f}
               color={LC}
+              metricKey="thighAngle"
               onSeekToFrame={seek}
             />
             <JointRow
-              label="Right thigh (from vertical)"
+              label="Right thigh (+ = front-side)"
               series={metrics.rightThigh}
               frame={f}
               color={RC}
+              metricKey="thighAngle"
               onSeekToFrame={seek}
             />
             <JointRow
@@ -211,6 +221,7 @@ export const Telemetry = () => {
               series={metrics.leftShin}
               frame={f}
               color={LC}
+              metricKey="shinAngle"
               onSeekToFrame={seek}
             />
             <JointRow
@@ -218,6 +229,7 @@ export const Telemetry = () => {
               series={metrics.rightShin}
               frame={f}
               color={RC}
+              metricKey="shinAngle"
               onSeekToFrame={seek}
             />
           </>
@@ -226,12 +238,13 @@ export const Telemetry = () => {
         {/* ── Upper body ──────────────────────────────────────────────── */}
         {tab === 'upper' && (
           <>
-            <SectionHead label="Shoulder (interior)" color="#38bdf8" />
+            <SectionHead label="Shoulder (interior)" color="#38bdf8" metricKey="shoulderAngle" />
             <JointRow
               label="Left shoulder"
               series={metrics.leftShoulder}
               frame={f}
               color={LC}
+              metricKey="shoulderAngle"
               onSeekToFrame={seek}
             />
             <JointRow
@@ -239,15 +252,17 @@ export const Telemetry = () => {
               series={metrics.rightShoulder}
               frame={f}
               color={RC}
+              metricKey="shoulderAngle"
               onSeekToFrame={seek}
             />
 
-            <SectionHead label="Elbow (interior)" color="#38bdf8" />
+            <SectionHead label="Elbow (interior)" color="#38bdf8" metricKey="elbowAngle" />
             <JointRow
               label="Left elbow"
               series={metrics.leftElbow}
               frame={f}
               color={LC}
+              metricKey="elbowAngle"
               onSeekToFrame={seek}
             />
             <JointRow
@@ -255,18 +270,20 @@ export const Telemetry = () => {
               series={metrics.rightElbow}
               frame={f}
               color={RC}
+              metricKey="elbowAngle"
               onSeekToFrame={seek}
             />
 
             {(metrics.leftWrist.angle.some((v) => v !== 0) ||
               metrics.rightWrist.angle.some((v) => v !== 0)) && (
               <>
-                <SectionHead label="Wrist (interior)" color="#38bdf8" />
+                <SectionHead label="Wrist (interior)" color="#38bdf8" metricKey="wristAngle" />
                 <JointRow
                   label="Left wrist"
                   series={metrics.leftWrist}
                   frame={f}
                   color={LC}
+                  metricKey="wristAngle"
                   onSeekToFrame={seek}
                 />
                 <JointRow
@@ -274,21 +291,40 @@ export const Telemetry = () => {
                   series={metrics.rightWrist}
                   frame={f}
                   color={RC}
+                  metricKey="wristAngle"
                   onSeekToFrame={seek}
                 />
               </>
             )}
 
-            <SectionHead label="Trunk" color="#fb923c" />
+            <SectionHead label="Trunk" color="#fb923c" metricKey="torsoIncline" />
             <JointRow
               label="Torso inclination (90°=upright)"
               series={metrics.torso}
               frame={f}
               color="#fb923c"
+              metricKey="torsoIncline"
               onSeekToFrame={seek}
             />
           </>
         )}
+      </div>
+
+      {/* Persistent Biomechanics & Optimization Guide link */}
+      <div className="shrink-0 border-t border-zinc-200 dark:border-zinc-800 px-3 py-1.5 bg-zinc-50 dark:bg-zinc-900/60 flex items-center justify-between text-[10px] font-mono">
+        <span className="text-zinc-400 dark:text-zinc-500">
+          Hover any metric for formula &amp; norms
+        </span>
+        <a
+          href={BIOMECHANICS_DOC_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 hover:underline shrink-0"
+        >
+          <BookOpen size={11} />
+          <span>Biomechanics Guide</span>
+          <ExternalLink size={9} />
+        </a>
       </div>
     </div>
   );

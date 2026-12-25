@@ -638,17 +638,19 @@ export const PoseOverlay = ({
         const contactIdx = contacts.indexOf(hc) + 1;
         const lines: string[] = [
           `#${contactIdx} — ${hc.foot === 'left' ? 'Left' : 'Right'} foot${hc.isManual ? ' (manual)' : ''}`,
-          `Contact time: ${(hc.contactTime * 1000).toFixed(0)} ms`,
-          hc.flightTimeBefore > 0.01
-            ? `Flight before: ${(hc.flightTimeBefore * 1000).toFixed(0)} ms`
-            : 'Flight before: —',
-          hc.stepLength != null
-            ? `Step: ${hc.stepLength.toFixed(2)} m`
-            : 'Step: — (calibrate first)',
-          ...(hc.stepFrequency != null
-            ? [`Cadence: ${hc.stepFrequency.toFixed(2)} Hz`]
+          `GCT (stance): ${(hc.contactTime * 1000).toFixed(0)} ms`,
+          hc.flightTime != null && hc.flightTime > 0.005
+            ? `Flight (aerial): ${(hc.flightTime * 1000).toFixed(0)} ms${hc.stepTime != null ? ` · Step T: ${(hc.stepTime * 1000).toFixed(0)} ms` : ''}`
+            : 'Flight (aerial): —',
+          ...(hc.swingTime != null
+            ? [
+                `Swing (leg off-ground): ${(hc.swingTime * 1000).toFixed(0)} ms${hc.strideTime != null ? ` · Stride T: ${(hc.strideTime * 1000).toFixed(0)} ms` : ''}`,
+              ]
             : []),
-          `Frame: ${hc.contactFrame}`,
+          hc.stepLength != null
+            ? `Step: ${hc.stepLength.toFixed(2)} m${hc.stepFrequency != null ? ` · Freq: ${hc.stepFrequency.toFixed(2)} Hz` : ''}`
+            : 'Step: — (calibrate first)',
+          `Frame: ${hc.contactFrame}–${hc.liftFrame}`,
         ];
         ctx.font = '10px "DM Mono", monospace';
         const lineH = 15;

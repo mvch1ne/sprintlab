@@ -48,21 +48,39 @@ export interface GroundContactEvent {
   contactFrameExact?: number;
   /** Sub-frame interpolated liftoff index (cubic crossing). */
   liftFrameExact?: number;
-  contactTime: number; // seconds
-  flightTimeBefore: number; // seconds airborne before this contact
+  /** Ground contact (stance) time: TD_i -> TO_i (seconds). */
+  contactTime: number;
+  /** Aerial no-contact flight time produced by this step: TO_i -> TD_{i+1} (seconds). */
+  flightTime: number | null;
+  /** Legacy preceding aerial flight time: TO_{i-1} -> TD_i (seconds, 0 if none). */
+  flightTimeBefore: number;
+  /** Full step cycle time: TD_i -> TD_{i+1} (= GCT + Flight when no double support, seconds). */
+  stepTime: number | null;
+  /** Single-leg off-ground (recovery) swing time: TO_i -> next same-foot TD (seconds). */
+  swingTime: number | null;
+  /** Full single-leg stride cycle time: TD_i -> next same-foot TD (= GCT + Swing, seconds). */
+  strideTime: number | null;
   contactSite: { x: number; y: number }; // median stance foot pixel coords
   comAtContact: { x: number; y: number }; // CoM pixel coords at touchdown
   comDistance: number | null; // signed horizontal offset: foot − CoM along run direction (+ = ahead, − = behind)
-  stepLength: number | null; // step length: to previous alternating contact (m)
-  stepFrequency: number | null; // Hz — 1 / step cycle time
+  stepLength: number | null; // step length: contactSite[i] -> contactSite[i+1] (m)
+  stepFrequency: number | null; // Hz — 1 / stepTime
+  stepVelocity: number | null; // m/s — stepLength / stepTime
+  /** Horizontal distance from Start line marker to first foot strike (m, step 0 only). */
+  startLineDistance?: number | null;
   // ── Extended spatiotemporal & kinematic metrics ────────────────────────────
-  contactLength?: number | null; // horizontal CoM displacement during contact (m)
-  flightDistance?: number | null; // horizontal CoM displacement during preceding flight (m)
-  strideLength?: number | null; // distance to previous contact of the SAME foot (m)
-  dutyFactor?: number | null; // GCT / (GCT + flightTimeBefore)
-  rsiSprint?: number | null; // flightTimeBefore / GCT (suppressed if flight < 20ms)
+  contactLength?: number | null; // horizontal CoM displacement during contact [TD_i, TO_i] (m)
+  flightDistance?: number | null; // horizontal CoM displacement during step flight [TO_i, TD_{i+1}] (m)
+  strideLength?: number | null; // distance to next contact of the SAME foot (m)
+  /** Formal gait stride duty factor: GCT / Stride Time = GCT / (GCT + Swing) (~20–25% at max V). */
+  dutyFactor?: number | null;
+  /** Step stance share: GCT / Step Time = GCT / (GCT + Flight) (~40–50% at max V). */
+  stanceRatio?: number | null;
+  /** Sprint RSI: flightTime / GCT (causally pairs push-off i with its resulting flight; suppressed if flight < 20ms). */
+  rsiSprint?: number | null;
   scissorAngleAtTD?: number | null; // |leftThigh - rightThigh| at touchdown (deg)
-  stanceThighVelAtTD?: number | null; // stance thigh angular velocity at touchdown (deg/s)
+  /** Signed stance thigh retraction velocity at touchdown (+ = active backward paw-back, deg/s). */
+  stanceThighVelAtTD?: number | null;
   /** True when contact touches clip boundary (frame 0 or last valid frame). */
   truncated?: boolean;
   /** True when the preceding detected contact was the same foot (missed opposite step). */
@@ -88,7 +106,11 @@ export interface SprintMetrics {
   // ── Temporal ────────────────────────────────────────────────────────────────
   groundContacts: GroundContactEvent[];
   avgContactTime: number; // s
-  avgFlightTime: number; // s
+  avgFlightTime: number; // s (aerial no-contact flight)
+  avgStepTime: number | null; // s (GCT + Flight)
+  avgSwingTime: number | null; // s (single-leg off-ground recovery)
+  avgStrideTime: number | null; // s (GCT + Swing)
+  avgDutyFactor: number | null; // GCT / Stride Time
   avgStepLength: number | null; // m
   avgStepFreq: number | null; // Hz
   avgComDistance: number | null; // m
@@ -107,6 +129,8 @@ export interface SprintMetrics {
   asymmetry: {
     gct: number | null;
     flight: number | null;
+    swing: number | null;
+    stepTime: number | null;
     stepLength: number | null;
     contactLength: number | null;
     shoulderRom: number | null;
@@ -219,9 +243,11 @@ export function buildScaleOps(
 }
 
 /**
- * Sort ground contacts chronologically and recompute stepLength, strideLength,
- * stepFrequency, contactTime, flightTimeBefore, contactLength, flightDistance,
- * dutyFactor, and rsiSprint against the immediately preceding contact.
+ * Sort ground contacts chronologically and recompute all step-cycle
+ * (TD_i -> TD_{i+1}: flightTime, stepTime = GCT + Flight, stepLength,
+ * stepFrequency, stepVelocity, flightDistance, stanceRatio, rsiSprint)
+ * and single-leg stride-cycle (TD_i -> next same-foot TD: swingTime,
+ * strideTime = GCT + Swing, strideLength, dutyFactor = GCT / Stride T) metrics.
  */
 export function recomputeStepMetrics(
   events: GroundContactEvent[],
@@ -231,10 +257,6 @@ export function recomputeStepMetrics(
   comXSeries?: number[],
 ): GroundContactEvent[] {
   const sorted = [...events].sort((a, b) => a.contactFrame - b.contactFrame);
-  const lastByFoot: Record<'left' | 'right', GroundContactEvent | null> = {
-    left: null,
-    right: null,
-  };
 
   const horizDist = (a: P2, b: P2): number | null => {
     if (!scaleOps) return null;
@@ -258,107 +280,116 @@ export function recomputeStepMetrics(
     const lExact = c.liftFrameExact ?? c.liftFrame;
     const contactTime = Math.max(0, (lExact - cExact) / fps);
 
-    const samePrev = lastByFoot[c.foot];
-    const strideLength = samePrev ? horizDist(c.contactSite, samePrev.contactSite) : null;
-    lastByFoot[c.foot] = c;
-
     const comAtTD = interpArr(comXSeries, cExact);
     const comAtTO = interpArr(comXSeries, lExact);
     const contactLength =
       comAtTD !== null && comAtTO !== null ? Math.abs(comAtTO - comAtTD) : null;
 
-    if (i === 0) {
-      const firstStepLength =
-        startLineX !== null && scaleOps
-          ? scaleOps.posMeters
-            ? Math.abs(
-                scaleOps.posMeters(c.contactSite) -
-                  scaleOps.posMeters({ x: startLineX, y: c.contactSite.y }),
-              )
-            : scaleOps.h(Math.abs(c.contactSite.x - startLineX))
-          : null;
-      return {
-        ...c,
-        contactTime,
-        stepLength: firstStepLength,
-        strideLength,
-        stepFrequency: null,
-        flightTimeBefore: 0,
-        contactLength,
-        flightDistance: null,
-        dutyFactor: null,
-        rsiSprint: null,
-        missedContralateral: false,
-      };
-    }
-
-    const prev = sorted[i - 1];
-    const prevCExact = prev.contactFrameExact ?? prev.contactFrame;
-    const prevLExact = prev.liftFrameExact ?? prev.liftFrame;
-    const dt = (cExact - prevCExact) / fps;
-
-    // Initial block/standing-start double support: both feet start on ground together
-    const isInitialDoubleSupport =
-      (prev.contactFrame <= 2 && c.contactFrame < prev.liftFrame) || dt < 0.12;
-    if (isInitialDoubleSupport) {
-      return {
-        ...c,
-        contactTime,
-        stepLength: null,
-        strideLength,
-        stepFrequency: null,
-        flightTimeBefore: 0,
-        contactLength,
-        flightDistance: null,
-        dutyFactor: null,
-        rsiSprint: null,
-        missedContralateral: false,
-      };
-    }
-
-    // Missed opposite-foot step: consecutive contacts on the same foot
-    if (prev.foot === c.foot) {
-      return {
-        ...c,
-        contactTime,
-        stepLength: null,
-        strideLength,
-        stepFrequency: null,
-        flightTimeBefore: 0,
-        contactLength,
-        flightDistance: null,
-        dutyFactor: null,
-        rsiSprint: null,
-        missedContralateral: true,
-      };
-    }
-
-    const flightTimeBefore = Math.max(0, (cExact - prevLExact) / fps);
-    const stepLength = horizDist(c.contactSite, prev.contactSite);
-    const prevComAtTO = interpArr(comXSeries, prevLExact);
-    const flightDistance =
-      comAtTD !== null && prevComAtTO !== null && flightTimeBefore > 0
-        ? Math.abs(comAtTD - prevComAtTO)
+    const startLineDistance =
+      i === 0 && startLineX !== null && scaleOps
+        ? scaleOps.posMeters
+          ? Math.abs(
+              scaleOps.posMeters(c.contactSite) -
+                scaleOps.posMeters({ x: startLineX, y: c.contactSite.y }),
+            )
+          : scaleOps.h(Math.abs(c.contactSite.x - startLineX))
         : null;
-    const cycle = contactTime + flightTimeBefore;
-    const dutyFactor = cycle > 0 && flightTimeBefore > 0 ? contactTime / cycle : null;
-    const rsiSprint =
-      contactTime > 0 && flightTimeBefore >= 0.02
-        ? flightTimeBefore / contactTime
-        : null;
+
+    // Previous contact: missed-contralateral flag + legacy flightTimeBefore
+    const prev = i > 0 ? sorted[i - 1] : null;
+    const missedContralateral = prev !== null && prev.foot === c.foot;
+    let flightTimeBefore = 0;
+    if (prev && prev.foot !== c.foot) {
+      const prevCExact = prev.contactFrameExact ?? prev.contactFrame;
+      const prevLExact = prev.liftFrameExact ?? prev.liftFrame;
+      const prevDt = (cExact - prevCExact) / fps;
+      const prevBlockDoubleSupport =
+        (prev.contactFrame <= 2 && c.contactFrame < prev.liftFrame) ||
+        prevDt < 0.12;
+      if (!prevBlockDoubleSupport) {
+        flightTimeBefore = Math.max(0, (cExact - prevLExact) / fps);
+      }
+    }
+
+    // ── Step cycle (forward: TD_i -> TD_{i+1}, alternating foot) ──────────────
+    const next = i + 1 < sorted.length ? sorted[i + 1] : null;
+    let flightTime: number | null = null;
+    let stepTime: number | null = null;
+    let stepLength: number | null = null;
+    let stepFrequency: number | null = null;
+    let stepVelocity: number | null = null;
+    let flightDistance: number | null = null;
+    let stanceRatio: number | null = null;
+    let rsiSprint: number | null = null;
+
+    if (next && next.foot !== c.foot) {
+      const nextCExact = next.contactFrameExact ?? next.contactFrame;
+      const dtNext = (nextCExact - cExact) / fps;
+      const isBlockDoubleSupport =
+        (c.contactFrame <= 2 && next.contactFrame < c.liftFrame) ||
+        dtNext < 0.12;
+      if (!isBlockDoubleSupport && dtNext > 0) {
+        flightTime = Math.max(0, (nextCExact - lExact) / fps);
+        stepTime = dtNext;
+        stepLength = horizDist(c.contactSite, next.contactSite);
+        stepFrequency = 1 / dtNext;
+        stepVelocity = stepLength !== null ? stepLength / dtNext : null;
+        const comAtNextTD = interpArr(comXSeries, nextCExact);
+        flightDistance =
+          comAtNextTD !== null && comAtTO !== null && flightTime > 0
+            ? Math.abs(comAtNextTD - comAtTO)
+            : null;
+        stanceRatio = contactTime / dtNext;
+        rsiSprint =
+          contactTime > 0 && flightTime >= 0.02
+            ? flightTime / contactTime
+            : null;
+      }
+    }
+
+    // ── Single-leg stride cycle (ipsilateral: TD_i -> next same-foot TD) ─────
+    let nextSame: GroundContactEvent | null = null;
+    for (let j = i + 1; j < sorted.length; j++) {
+      if (sorted[j].foot === c.foot) {
+        nextSame = sorted[j];
+        break;
+      }
+    }
+    let swingTime: number | null = null;
+    let strideTime: number | null = null;
+    let strideLength: number | null = null;
+    let dutyFactor: number | null = null;
+
+    if (nextSame) {
+      const nextSameCExact = nextSame.contactFrameExact ?? nextSame.contactFrame;
+      const strideTimeRaw = (nextSameCExact - cExact) / fps;
+      if (strideTimeRaw >= 0.2 && strideTimeRaw <= 1.25) {
+        swingTime = Math.max(0, (nextSameCExact - lExact) / fps);
+        strideTime = strideTimeRaw;
+        strideLength = horizDist(c.contactSite, nextSame.contactSite);
+        dutyFactor = contactTime / strideTimeRaw;
+      }
+    }
 
     return {
       ...c,
       contactTime,
+      flightTime,
+      flightTimeBefore,
+      stepTime,
+      swingTime,
+      strideTime,
       stepLength,
       strideLength,
-      stepFrequency: dt > 0 ? 1 / dt : null,
-      flightTimeBefore,
+      stepFrequency,
+      stepVelocity,
+      startLineDistance,
       contactLength,
       flightDistance,
       dutyFactor,
+      stanceRatio,
       rsiSprint,
-      missedContralateral: false,
+      missedContralateral,
     };
   });
 }
@@ -579,12 +610,18 @@ export function detectContacts(
           contactFrameExact,
           liftFrameExact,
           contactTime: duration,
+          flightTime: null,
           flightTimeBefore,
+          stepTime: null,
+          swingTime: null,
+          strideTime: null,
           contactSite: site ?? { x: 0, y: 0 },
           comAtContact: com ?? { x: 0, y: 0 },
           comDistance: comDist,
           stepLength,
           stepFrequency,
+          stepVelocity: null,
+          stanceRatio: null,
           truncated,
         });
       }
@@ -608,19 +645,14 @@ function seriesRom(arr: number[]): number {
   return Math.max(0, max - min);
 }
 
-/** % of thigh angle range occurring in front of vertical (direction-aware). */
-function computeFrontSidePct(
-  angles: number[],
-  sprintDirection: 'ltr' | 'rtl',
-): number | null {
+/** % of forward-normalized thigh angle range occurring in front of vertical (+ = front-side). */
+function computeFrontSidePct(angles: number[]): number | null {
   if (angles.length < 2) return null;
-  const dir = sprintDirection === 'ltr' ? 1 : -1;
   let maxFront = 0;
   let maxBack = 0;
   for (const a of angles) {
-    const signed = a * dir;
-    if (signed > maxFront) maxFront = signed;
-    if (signed < -maxBack) maxBack = -signed;
+    if (a > maxFront) maxFront = a;
+    if (a < -maxBack) maxBack = -a;
   }
   const total = maxFront + maxBack;
   return total > 1 ? (maxFront / total) * 100 : null;
@@ -733,6 +765,7 @@ export function useSprintMetrics(
     const ar = calibration.aspectRatio;
     const poly = calibration.polyCalibration;
     const scaleOps = buildScaleOps(calibration, frameWidth, frameHeight);
+    const forwardSign = (sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1);
 
     // ── CoM trajectory (Kalman + direction norm + monotonicity pre-filter + smoothing spline) ──
     const comSeries: CoMSeries = (() => {
@@ -753,8 +786,7 @@ export function useSprintMetrics(
       const xRel = kalmanM.map((v) => v - x0);
 
       // Direction-normalize (respecting both sprintDirection and flipH)
-      const dir = (sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1);
-      const xDir = xRel.map((v) => v * dir);
+      const xDir = xRel.map((v) => v * forwardSign);
       const { cleaned: xNormalized, nCorrected: monotonicCorrections } =
         monotonicPrefilter(xDir);
       const tArr = Array.from({ length: totalFrames }, (_, i) => i / fps);
@@ -810,11 +842,12 @@ export function useSprintMetrics(
       to: (P2 | null)[],
       c1: (number | null)[],
       c2: (number | null)[],
+      sign = 1,
     ) =>
       buildSeries(
         from.map((p1, i) => {
           const p2 = to[i];
-          return p1 && p2 ? segAngleDeg(p1, p2, ar, fw, fh) : null;
+          return p1 && p2 ? segAngleDeg(p1, p2, ar, fw, fh) * sign : null;
         }),
         fps,
         minConf(c1, c2),
@@ -850,8 +883,9 @@ export function useSprintMetrics(
     const rightWrist = jA(rElb, rWri, rHandMcp, sRElb, sRWri, sRMcp);
 
     const torso = iA(hipMid, shoMid, comConf, shoConf);
-    const leftThigh = sA(lHip, lKne, sLHip, sLKne);
-    const rightThigh = sA(rHip, rKne, sRHip, sRKne);
+    // Forward-normalized thigh angles: + = front-side (ahead of vertical), − = back-side (behind)
+    const leftThigh = sA(lHip, lKne, sLHip, sLKne, forwardSign);
+    const rightThigh = sA(rHip, rKne, sRHip, sRKne, forwardSign);
     const leftShin = iA(lKne, lAnk, sLKne, sLAnk);
     const rightShin = iA(rKne, rAnk, sRKne, sRAnk);
 
@@ -931,19 +965,34 @@ export function useSprintMetrics(
       const rTh = rightThigh.angle[td];
       const scissorAngleAtTD =
         lTh !== undefined && rTh !== undefined ? Math.abs(lTh - rTh) : null;
-      const stanceThighVelAtTD =
+      const rawStanceVel =
         c.foot === 'left'
-          ? (leftThigh.velocity[td] ?? null)
-          : (rightThigh.velocity[td] ?? null);
+          ? leftThigh.velocity[td]
+          : rightThigh.velocity[td];
+      // Positive = active backward thigh retraction ("paw-back") into touchdown
+      const stanceThighVelAtTD =
+        rawStanceVel !== undefined ? -rawStanceVel : null;
       return { ...c, scissorAngleAtTD, stanceThighVelAtTD };
     });
 
     const nonTruncContacts = contacts.filter((c) => !c.truncated);
     const gctSource = nonTruncContacts.length > 0 ? nonTruncContacts : contacts;
     const contactTimes = gctSource.map((e) => e.contactTime);
-    const flightTimes = contacts
-      .map((e) => e.flightTimeBefore)
-      .filter((t) => t > 0);
+    const flightTimes = contacts.flatMap((e) =>
+      e.flightTime != null && e.flightTime > 0 ? [e.flightTime] : [],
+    );
+    const stepTimes = contacts.flatMap((e) =>
+      e.stepTime != null && e.stepTime > 0 ? [e.stepTime] : [],
+    );
+    const swingTimes = contacts.flatMap((e) =>
+      e.swingTime != null && e.swingTime > 0 ? [e.swingTime] : [],
+    );
+    const strideTimes = contacts.flatMap((e) =>
+      e.strideTime != null && e.strideTime > 0 ? [e.strideTime] : [],
+    );
+    const dutyFactors = contacts.flatMap((e) =>
+      !e.truncated && e.dutyFactor != null ? [e.dutyFactor] : [],
+    );
     const stepLengths = contacts.flatMap((e) =>
       e.stepLength !== null ? [e.stepLength] : [],
     );
@@ -973,8 +1022,40 @@ export function useSprintMetrics(
     const asymmetry = {
       gct: asymmetryIndex(sideAvg(lGctList), sideAvg(rGctList)),
       flight: asymmetryIndex(
-        sideAvg(lContacts.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
-        sideAvg(rContacts.map((c) => c.flightTimeBefore).filter((t) => t > 0)),
+        sideAvg(
+          lContacts.flatMap((c) =>
+            c.flightTime != null && c.flightTime > 0 ? [c.flightTime] : [],
+          ),
+        ),
+        sideAvg(
+          rContacts.flatMap((c) =>
+            c.flightTime != null && c.flightTime > 0 ? [c.flightTime] : [],
+          ),
+        ),
+      ),
+      swing: asymmetryIndex(
+        sideAvg(
+          lContacts.flatMap((c) =>
+            c.swingTime != null && c.swingTime > 0 ? [c.swingTime] : [],
+          ),
+        ),
+        sideAvg(
+          rContacts.flatMap((c) =>
+            c.swingTime != null && c.swingTime > 0 ? [c.swingTime] : [],
+          ),
+        ),
+      ),
+      stepTime: asymmetryIndex(
+        sideAvg(
+          lContacts.flatMap((c) =>
+            c.stepTime != null && c.stepTime > 0 ? [c.stepTime] : [],
+          ),
+        ),
+        sideAvg(
+          rContacts.flatMap((c) =>
+            c.stepTime != null && c.stepTime > 0 ? [c.stepTime] : [],
+          ),
+        ),
       ),
       stepLength: asymmetryIndex(
         sideAvg(lContacts.flatMap((c) => (c.stepLength !== null ? [c.stepLength] : []))),
@@ -998,6 +1079,10 @@ export function useSprintMetrics(
       groundContacts: contacts,
       avgContactTime: avg(contactTimes),
       avgFlightTime: avg(flightTimes),
+      avgStepTime: stepTimes.length ? avg(stepTimes) : null,
+      avgSwingTime: swingTimes.length ? avg(swingTimes) : null,
+      avgStrideTime: strideTimes.length ? avg(strideTimes) : null,
+      avgDutyFactor: dutyFactors.length ? avg(dutyFactors) : null,
       avgStepLength: stepLengths.length ? avg(stepLengths) : null,
       avgStepFreq: stepFreqs.length ? avg(stepFreqs) : null,
       avgComDistance: (() => {
@@ -1009,8 +1094,8 @@ export function useSprintMetrics(
       groundTiltDeg: sharedGroundLine?.tiltDeg,
       sanityWarnings,
       frontSideRatio: {
-        left: computeFrontSidePct(leftThigh.angle, sprintDirection),
-        right: computeFrontSidePct(rightThigh.angle, sprintDirection),
+        left: computeFrontSidePct(leftThigh.angle),
+        right: computeFrontSidePct(rightThigh.angle),
       },
       armRom,
       asymmetry,

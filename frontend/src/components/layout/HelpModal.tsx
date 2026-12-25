@@ -1,6 +1,7 @@
 import { useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Download, Play } from 'lucide-react';
+import { X, Download, Play, BookOpen } from 'lucide-react';
+import { BIOMECHANICS_DOC_URL } from '../dashboard/telemetry/metricCatalog';
 
 // Sample video
 import sampleVideoUrl from '/sampleVideo.mp4';
@@ -120,6 +121,15 @@ export const HelpModal = ({
               >
                 <Download size={11} />
                 Sample video
+              </a>
+              <a
+                href={BIOMECHANICS_DOC_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1.5 px-3 py-1.5 border border-zinc-300 dark:border-zinc-700 rounded-sm text-[11px] font-mono text-zinc-500 dark:text-zinc-400 hover:border-emerald-500/50 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors whitespace-nowrap"
+              >
+                <BookOpen size={11} />
+                Biomechanics guide
               </a>
             </div>
           </div>

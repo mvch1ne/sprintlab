@@ -30,10 +30,14 @@ The backend outputs 2D-only keypoints `[x, y, score, ...]` (`n_kpts × 3` floats
    - Flag boundary-clipped contacts (`truncated: true`) and exclude them from GCT averages when non-truncated contacts exist.
 3. **Direction & Flip Consistency**:
    - Inference coordinates are unflipped; display direction is `sprintDirection` (`ltr` | `rtl`) plus optional `flipH`.
-   - Forward sign in inference X is `(sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1)`. Apply consistently to both `comSeries` normalization and `comDistance` (touchdown distance).
+   - Forward sign in inference X is `(sprintDirection === 'ltr' ? 1 : -1) * (flipH ? -1 : 1)`. Apply consistently to `comSeries` normalization, `comDistance` (touchdown distance), and forward-normalized `leftThigh` / `rightThigh` angles (`+` = front-side, `−` = back-side) so `computeFrontSidePct` and signed retraction velocity `stanceThighVelAtTD = -vel` are direction-invariant.
 4. **Trunk Inclination**: Measure anatomical trunk from `hipMid → shoulderMid` (fallback `com → nose` only when shoulders are unavailable).
-5. **Step Sequence Guards**:
-   - In `recomputeStepMetrics`, suppress `stepLength` / `stepFrequency` during initial block-start double support (`dt < 0.12 s` or overlapping start stance) and on consecutive same-foot contacts (`missedContralateral: true`, while still computing `strideLength`).
-6. **Sanity Checks (`validateSprintMetrics`)**:
-   - Keep `METRIC_NORMS` in `sprintMath.ts` aligned with published sprint limits (`GCT 75–350 ms`, `Flight ≤ 220 ms`, `SL 0.50–2.85 m`, `Stride 1.20–5.50 m`, `SF 2.5–5.8 Hz`, `Peak Speed ≤ 13.0 m/s`, plus `SL × SF ≈ v_CoM` within 20%).
-   - Always recompute `asymmetry` and `sanityWarnings` in `useSprintMarkers.ts` whenever contacts are manually added, edited, or deleted.
+5. **Dual Temporal Decomposition & Sequence Guards**:
+   - In `recomputeStepMetrics`, every row $i$ is causally aligned to push-off $i$ ($TD_i \to TO_i$):
+     - **Step Cycle ($TD_i \to TD_{i+1}$, contralateral):** `flightTime` (aerial no-contact after push-off $i$), `stepTime = GCT + flightTime`, `stepFrequency = 1 / stepTime`, `stepLength`, `flightDistance`, `stepVelocity = stepLength / stepTime`, `stanceRatio = GCT / stepTime`, and `rsiSprint = flightTime / GCT`.
+     - **Single-Leg Stride Cycle ($TD_i \to \text{next same-foot } TD_j$, ipsilateral):** `swingTime` (time *this leg* is off the ground), `strideTime = GCT + swingTime`, `strideLength`, and formal gait `dutyFactor = GCT / strideTime`.
+   - Suppress forward step metrics during initial block-start double support (`dt < 0.12 s` or overlapping start stance) and before consecutive same-foot contacts (`missedContralateral: true` on the second contact), while preserving single-leg stride metrics (`swingTime`, `strideTime`, `strideLength`, `dutyFactor`).
+6. **Sanity Checks (`validateSprintMetrics`) & Metric Tooltips**:
+   - Keep `METRIC_NORMS` in `sprintMath.ts` aligned with published sprint limits (`GCT 75–350 ms`, `Flight ≤ 220 ms`, `Swing 250–550 ms`, `Duty 14–45%`, `SL 0.50–2.85 m`, `Stride 1.20–5.50 m`, `SF 2.5–5.8 Hz`, `Peak Speed ≤ 13.0 m/s`, plus `SL × SF ≈ v_CoM` within 20%).
+   - Always recompute `asymmetry` (`gct`, `flight`, `swing`, `stepTime`, `stepLength`, `contactLength`) and `sanityWarnings` in `useSprintMarkers.ts` whenever contacts are manually added, edited, or deleted.
+   - Whenever adding or changing a UI metric, update `frontend/src/components/dashboard/telemetry/metricCatalog.ts` and the matching anchor in `docs/biomechanics.md`.

@@ -88,6 +88,10 @@ export interface ForceVelocityProfile {
   pMax: number;
   /** Relative peak power (W/kg). */
   pMaxRel: number;
+  /** Force-velocity slope S_fv = -F0 / V0 (N·s/m). */
+  slope: number;
+  /** Relative Force-velocity slope S_fv / mass (N·s/(m·kg)). */
+  slopeRel: number;
   /** Linear regression goodness of fit (0–1). */
   rSquared: number;
   /** Number of accelerating step cycles used in fit. */
@@ -1255,6 +1259,8 @@ export function computeForceVelocityProfile(
     v0,
     pMax,
     pMaxRel: pMax / massKg,
+    slope,
+    slopeRel: slope / massKg,
     rSquared,
     nSteps: n,
   };
@@ -1406,6 +1412,8 @@ export type SanitySeverity = 'info' | 'warning' | 'error';
 export type SanityMetricKey =
   | 'gct'
   | 'flight'
+  | 'swing'
+  | 'dutyFactor'
   | 'stepLength'
   | 'strideLength'
   | 'stepFrequency'
@@ -1428,7 +1436,11 @@ export interface SanityWarning {
 export const METRIC_NORMS = {
   GCT_MIN: 0.075, // s (WR ~80 ms)
   GCT_MAX: 0.35, // s (early block/acceleration)
-  FLIGHT_MAX: 0.22, // s
+  FLIGHT_MAX: 0.22, // s (aerial no-contact phase)
+  SWING_MIN: 0.25, // s (single-leg off-ground recovery floor)
+  SWING_MAX: 0.55, // s (upper bound for sprint swing recovery)
+  DUTY_MIN: 0.14, // stride duty factor GCT / (GCT + Swing)
+  DUTY_MAX: 0.45, // early acceleration upper bound
   STEP_LEN_MIN: 0.5, // m
   STEP_LEN_MAX: 2.85, // m (Bolt WR max ~2.70 m)
   STRIDE_LEN_MIN: 1.2, // m
@@ -1447,7 +1459,21 @@ export interface SanityContactLike {
   contactFrame: number;
   liftFrame: number;
   contactTime: number;
-  flightTimeBefore: number;
+  /** Aerial no-contact flight time produced by this step (TO_i -> TD_{i+1}). */
+  flightTime?: number | null;
+  /** Legacy preceding aerial flight time (TO_{i-1} -> TD_i). */
+  flightTimeBefore?: number;
+  /** Full step cycle duration (TD_i -> TD_{i+1} = GCT + Flight). */
+  stepTime?: number | null;
+  /** Single-leg off-ground swing time (TO_i -> next same-foot TD). */
+  swingTime?: number | null;
+  /** Full single-leg stride duration (TD_i -> next same-foot TD = GCT + Swing). */
+  strideTime?: number | null;
+  /** Formal gait stride duty factor: GCT / (GCT + Swing). */
+  dutyFactor?: number | null;
+  /** Step stance share: GCT / (GCT + Flight). */
+  stanceRatio?: number | null;
+  stepVelocity?: number | null;
   stepLength: number | null;
   strideLength?: number | null;
   stepFrequency: number | null;
@@ -1506,15 +1532,53 @@ export function validateSprintMetrics(input: {
       }
     }
 
-    // Flight time check
-    if (c.flightTimeBefore > METRIC_NORMS.FLIGHT_MAX) {
+    // Aerial flight time check (prefer step-owned flightTime, fallback to legacy flightTimeBefore)
+    const ft = c.flightTime ?? c.flightTimeBefore ?? 0;
+    if (ft > METRIC_NORMS.FLIGHT_MAX) {
       warnings.push({
         id: `flight-high-${i}`,
         severity: 'warning',
         metric: 'flight',
         stepIndex: i,
-        message: `Step #${stepNum}: flight time ${(c.flightTimeBefore * 1000).toFixed(0)} ms exceeds ${METRIC_NORMS.FLIGHT_MAX * 1000} ms — possible missed opposite-foot contact`,
+        message: `Step #${stepNum}: aerial flight time ${(ft * 1000).toFixed(0)} ms exceeds ${METRIC_NORMS.FLIGHT_MAX * 1000} ms — possible missed opposite-foot contact`,
       });
+    }
+
+    // Single-leg swing time check (skip clip-edge truncated contacts)
+    if (!c.truncated && c.swingTime != null) {
+      if (c.swingTime < METRIC_NORMS.SWING_MIN) {
+        warnings.push({
+          id: `swing-low-${i}`,
+          severity: 'warning',
+          metric: 'swing',
+          stepIndex: i,
+          message: `Step #${stepNum}: swing time ${(c.swingTime * 1000).toFixed(0)} ms is below sprint norm (${METRIC_NORMS.SWING_MIN * 1000}–${METRIC_NORMS.SWING_MAX * 1000} ms) — check split or false contact`,
+        });
+      } else if (c.swingTime > METRIC_NORMS.SWING_MAX) {
+        warnings.push({
+          id: `swing-high-${i}`,
+          severity: 'warning',
+          metric: 'swing',
+          stepIndex: i,
+          message: `Step #${stepNum}: swing time ${(c.swingTime * 1000).toFixed(0)} ms exceeds sprint norm (${METRIC_NORMS.SWING_MIN * 1000}–${METRIC_NORMS.SWING_MAX * 1000} ms) — check missed same-foot contact`,
+        });
+      }
+    }
+
+    // Stride duty factor check: GCT / (GCT + Swing)
+    if (!c.truncated && c.dutyFactor != null) {
+      if (
+        c.dutyFactor < METRIC_NORMS.DUTY_MIN ||
+        c.dutyFactor > METRIC_NORMS.DUTY_MAX
+      ) {
+        warnings.push({
+          id: `duty-${i}`,
+          severity: 'warning',
+          metric: 'dutyFactor',
+          stepIndex: i,
+          message: `Step #${stepNum}: stride duty factor ${(c.dutyFactor * 100).toFixed(0)}% outside sprint norm (${Math.round(METRIC_NORMS.DUTY_MIN * 100)}–${Math.round(METRIC_NORMS.DUTY_MAX * 100)}%)`,
+        });
+      }
     }
 
     // Step frequency check

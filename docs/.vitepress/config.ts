@@ -15,6 +15,7 @@ export default defineConfig({
   themeConfig: {
     nav: [
       { text: 'Home', link: '/' },
+      { text: 'Biomechanics', link: '/biomechanics' },
       { text: 'Architecture', link: '/architecture' },
       { text: 'Math Reference', link: '/math' },
       { text: 'GitHub', link: 'https://github.com/mvch1ne/sprintlab' },
@@ -25,6 +26,7 @@ export default defineConfig({
         text: 'Overview',
         items: [
           { text: 'Introduction', link: '/' },
+          { text: 'Biomechanics & Optimization', link: '/biomechanics' },
           { text: 'Architecture', link: '/architecture' },
           { text: 'Desktop App', link: '/desktop_app' },
         ],

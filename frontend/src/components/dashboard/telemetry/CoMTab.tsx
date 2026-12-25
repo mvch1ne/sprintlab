@@ -2,6 +2,7 @@
 import { useState, useCallback, useMemo } from 'react';
 import { Sparkline } from './Sparkline';
 import { SectionHead } from './SectionHead';
+import { MetricHelp } from './MetricHelp';
 import type { CoMSeries, GroundContactEvent } from '../useSprintMetrics';
 import {
   downsampleSeries,
@@ -65,25 +66,28 @@ export function CoMTab({
   const fvProfile = useMemo(() => {
     if (sprintMode !== 'static' || !showFV || contacts.length < 5) return null;
     const steps = [];
-    for (let i = 1; i < contacts.length; i++) {
-      const prev = contacts[i - 1];
+    for (let i = 0; i < contacts.length - 1; i++) {
       const curr = contacts[i];
-      const f0 = Math.max(0, Math.min(n - 1, prev.contactFrame));
-      const f1 = Math.max(0, Math.min(n - 1, curr.contactFrame));
-      const dt =
-        ((curr.contactFrameExact ?? curr.contactFrame) -
-          (prev.contactFrameExact ?? prev.contactFrame)) /
-        fps;
-      if (dt <= 0 || curr.stepLength == null) continue;
+      const next = contacts[i + 1];
+      if (
+        next.missedContralateral ||
+        curr.stepTime == null ||
+        curr.stepTime <= 0 ||
+        curr.stepLength == null
+      ) {
+        continue;
+      }
+      const f0 = Math.max(0, Math.min(n - 1, curr.contactFrame));
+      const f1 = Math.max(0, Math.min(n - 1, next.contactFrame));
       steps.push({
-        vAvg: curr.stepLength / dt,
+        vAvg: curr.stepLength / curr.stepTime,
         vStart: comSeries.speed[f0] ?? 0,
         vEnd: comSeries.speed[f1] ?? 0,
-        dt,
+        dt: curr.stepTime,
       });
     }
     return computeForceVelocityProfile(steps, massKg, heightM);
-  }, [sprintMode, showFV, contacts, comSeries.speed, fps, n, massKg, heightM]);
+  }, [sprintMode, showFV, contacts, comSeries.speed, n, massKg, heightM]);
 
   // Map downsampled sparkline index back to original frame index
   const handleSparkSeek = useCallback(
@@ -166,11 +170,15 @@ export function CoMTab({
     getTime?: (fi: number) => number,
   ) => (
     <>
-      <SectionHead label="Displacement (m)" color={color} />
+      <SectionHead
+        label="Displacement (m)"
+        color={color}
+        metricKey="comDisplacement"
+      />
       <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800/60">
         <div className="flex justify-between mb-1">
           <span className="text-xs font-mono text-zinc-500">
-            From start line
+            <MetricHelp metric="comDisplacement">From start line</MetricHelp>
           </span>
           <span className="text-xs font-mono tabular-nums" style={{ color }}>
             {relDisp(f).toFixed(2)} m
@@ -187,11 +195,11 @@ export function CoMTab({
         />
       </div>
 
-      <SectionHead label="Speed (m/s)" color={color} />
+      <SectionHead label="Speed (m/s)" color={color} metricKey="comSpeed" />
       <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800/60">
         <div className="flex justify-between mb-1">
           <span className="text-xs font-mono text-zinc-500">
-            {speedSubLabel}
+            <MetricHelp metric="comSpeed">{speedSubLabel}</MetricHelp>
           </span>
           <span className="text-xs font-mono tabular-nums" style={{ color }}>
             {relDisp(f) < 0 ? '—' : `${(gateSpeed[f] ?? 0).toFixed(2)} m/s`}
@@ -208,10 +216,16 @@ export function CoMTab({
         />
       </div>
 
-      <SectionHead label="Acceleration (m/s²)" color={color} />
+      <SectionHead
+        label="Acceleration (m/s²)"
+        color={color}
+        metricKey="comAccel"
+      />
       <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800/60">
         <div className="flex justify-between mb-1">
-          <span className="text-xs font-mono text-zinc-500">Δv/Δt</span>
+          <span className="text-xs font-mono text-zinc-500">
+            <MetricHelp metric="comAccel">Δv/Δt</MetricHelp>
+          </span>
           <span className="text-xs font-mono tabular-nums" style={{ color }}>
             {relDisp(f) < 0 ? '—' : `${(gateAccel[f] ?? 0).toFixed(2)} m/s²`}
           </span>
@@ -449,7 +463,11 @@ export function CoMTab({
         )}
 
         {/* Optional Force-Velocity Profile (Video Estimate — Samozino/Morin) */}
-        <SectionHead label="Force-Velocity (Video Estimate)" color="#38bdf8" />
+        <SectionHead
+          label="Force-Velocity (Video Estimate)"
+          color="#38bdf8"
+          metricKey="fvProfile"
+        />
         <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800/60 flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-mono text-zinc-500">
@@ -499,29 +517,48 @@ export function CoMTab({
               {fvProfile ? (
                 <div className="grid grid-cols-2 gap-1.5 text-xs font-mono pt-1">
                   <div className="p-1.5 rounded-sm bg-zinc-900/60 border border-zinc-800">
-                    <div className="text-[10px] text-zinc-500 uppercase">F0</div>
+                    <div className="text-[10px] text-zinc-500 uppercase">
+                      <MetricHelp metric="fvF0">
+                        F<sub>0</sub>
+                      </MetricHelp>
+                    </div>
                     <div className="text-sky-400 tabular-nums">
                       {fvProfile.f0.toFixed(0)} N{' '}
                       <span className="text-zinc-500">({fvProfile.f0Rel.toFixed(1)} N/kg)</span>
                     </div>
                   </div>
                   <div className="p-1.5 rounded-sm bg-zinc-900/60 border border-zinc-800">
-                    <div className="text-[10px] text-zinc-500 uppercase">V0</div>
+                    <div className="text-[10px] text-zinc-500 uppercase">
+                      <MetricHelp metric="fvV0">
+                        V<sub>0</sub>
+                      </MetricHelp>
+                    </div>
                     <div className="text-sky-400 tabular-nums">
                       {fvProfile.v0.toFixed(2)} m/s
                     </div>
                   </div>
                   <div className="p-1.5 rounded-sm bg-zinc-900/60 border border-zinc-800">
-                    <div className="text-[10px] text-zinc-500 uppercase">Pmax</div>
+                    <div className="text-[10px] text-zinc-500 uppercase">
+                      <MetricHelp metric="fvPmax">
+                        P<sub>max</sub>
+                      </MetricHelp>
+                    </div>
                     <div className="text-sky-400 tabular-nums">
                       {fvProfile.pMax.toFixed(0)} W{' '}
                       <span className="text-zinc-500">({fvProfile.pMaxRel.toFixed(1)} W/kg)</span>
                     </div>
                   </div>
                   <div className="p-1.5 rounded-sm bg-zinc-900/60 border border-zinc-800">
-                    <div className="text-[10px] text-zinc-500 uppercase">Fit</div>
+                    <div className="text-[10px] text-zinc-500 uppercase">
+                      <MetricHelp metric="fvSlope">
+                        Slope (S<sub>fv</sub>)
+                      </MetricHelp>
+                    </div>
                     <div className="text-zinc-300 tabular-nums">
-                      R² {fvProfile.rSquared.toFixed(2)} · {fvProfile.nSteps} steps
+                      {fvProfile.slopeRel.toFixed(2)}{' '}
+                      <span className="text-zinc-500 text-[10px]">
+                        · R² {fvProfile.rSquared.toFixed(2)} ({fvProfile.nSteps})
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -688,20 +725,39 @@ export function CoMTab({
             </button>
           </div>
         )}
-        <SectionHead label="Fly zone result" color="#f97316" />
+        <SectionHead
+          label="Fly zone result"
+          color="#f97316"
+          metricKey="flyVelocity"
+        />
         <div className="grid grid-cols-3 divide-x divide-zinc-100 dark:divide-zinc-800/60 border-b border-zinc-100 dark:border-zinc-800/60">
-          {[
-            { label: 'Fly time', value: flyTime.toFixed(3), unit: 's' },
-            { label: 'Distance', value: flyDistance.toFixed(2), unit: 'm' },
-            {
-              label: 'Avg Zone Velocity',
-              value: flyVelocity.toFixed(2),
-              unit: 'm/s',
-            },
-          ].map(({ label, value, unit }) => (
+          {(
+            [
+              {
+                label: 'Fly time',
+                value: flyTime.toFixed(3),
+                unit: 's',
+                metric: 'flyTime',
+              },
+              {
+                label: 'Distance',
+                value: flyDistance.toFixed(2),
+                unit: 'm',
+                metric: 'comDisplacement',
+              },
+              {
+                label: 'Avg Zone Velocity',
+                value: flyVelocity.toFixed(2),
+                unit: 'm/s',
+                metric: 'flyVelocity',
+              },
+            ] as const
+          ).map(({ label, value, unit, metric }) => (
             <div key={label} className="px-2 py-2 flex flex-col gap-0.5">
               <span className="text-xs uppercase tracking-widest text-zinc-500">
-                {label}
+                <MetricHelp metric={metric} side="bottom">
+                  {label}
+                </MetricHelp>
               </span>
               <div className="flex items-baseline gap-0.5">
                 <span
@@ -720,9 +776,11 @@ export function CoMTab({
         {segAnalysis && (
           <div className="px-3 py-1.5 border-b border-zinc-100 dark:border-zinc-800/60 flex flex-col gap-1 text-[10px] font-mono">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className={`px-1.5 py-0.5 rounded-sm border uppercase ${qaColor}`}>
-                ∫v dt err {segAnalysis.validation.errorPct.toFixed(1)}% ({segAnalysis.validation.status})
-              </span>
+              <MetricHelp metric="velocityQA" side="bottom">
+                <span className={`px-1.5 py-0.5 rounded-sm border uppercase ${qaColor}`}>
+                  ∫v dt err {segAnalysis.validation.errorPct.toFixed(1)}% ({segAnalysis.validation.status})
+                </span>
+              </MetricHelp>
               <span className="text-zinc-500 tabular-nums">
                 Δv {segAnalysis.vCorrection >= 0 ? '+' : ''}{segAnalysis.vCorrection.toFixed(3)} m/s
               </span>

@@ -4,6 +4,7 @@ import { TooltipProvider } from './components/ui/tooltip.tsx';
 import { DesktopOnly } from './components/layout/DesktopOnly.tsx';
 
 import './index.css';
+import 'katex/dist/katex.min.css';
 import App from './App.tsx';
 
 createRoot(document.getElementById('root')!).render(

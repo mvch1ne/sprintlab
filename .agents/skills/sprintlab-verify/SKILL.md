@@ -85,7 +85,31 @@ node --check electron/main.js
 node --check electron/preload.js
 ```
 
-## 4. Documentation Build (VitePress)
+## 4. Documentation Freshness, Anchor Check & Build (VitePress)
+
+Before completing **any** feature, metric, API, or workflow change, verify documentation parity across:
+- `README.md`, `backend/README.md`, `CONTRIBUTING.md`
+- Relevant VitePress pages in `docs/` (`biomechanics.md`, `math.md`, `architecture.md`, `desktop_app.md`, `testing.md`, `frontend/*`, `backend/*`, and `.vitepress/config.ts`)
+- Workspace skills under `.agents/skills/*/SKILL.md`
+
+Verify that every UI metric tooltip anchor in `metricCatalog.ts` resolves to a real heading in `docs/biomechanics.md`:
+
+```powershell
+node -e "
+const fs = require('fs');
+const cat = fs.readFileSync('frontend/src/components/dashboard/telemetry/metricCatalog.ts', 'utf8');
+const bio = fs.readFileSync('docs/biomechanics.md', 'utf8');
+const headings = new Set([...bio.matchAll(/^#{1,6}\s+(.+)$/gm)].map(m =>
+  m[1].trim().toLowerCase().replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-')
+));
+const missing = [...cat.matchAll(/docPath:\s*'([^']+)'/g)].map(m => m[1]).filter(p => {
+  const [page, anchor] = p.split('#');
+  return page === '/biomechanics' && !headings.has(anchor);
+});
+if (missing.length) { console.error('Missing doc anchors:', missing); process.exit(1); }
+console.log('All metricCatalog doc anchors valid.');
+"
+```
 
 If `docs/node_modules` is installed:
 

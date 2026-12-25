@@ -2,85 +2,69 @@
 
 **File:** `frontend/src/components/dashboard/telemetry/Telemetry.tsx`
 
-The Telemetry panel displays all computed sprint metrics. It reads from `VideoContext` and re-renders whenever the current frame or the computed metrics change.
+The Telemetry panel displays all computed sprint metrics with interactive hover/click explanations and direct links to the [Biomechanics & Optimization Guide](/biomechanics). It reads from `VideoContext` and re-renders whenever the current frame or computed metrics change.
 
 ## Component Structure
 
 The Telemetry panel is a thin tab shell that composes sub-components:
 
 | File | Purpose |
-|------|---------|
-| `Telemetry.tsx` | Tab shell — reads context, renders active tab |
-| `Sparkline.tsx` | Reusable SVG sparkline with optional playhead |
-| `SectionHead.tsx` | Sticky section header with colored indicator dot |
-| `JointRow.tsx` | Joint angle display with inline sparkline |
-| `ContactsTab.tsx` | Symmetry grid + per-step editable table |
-| `CoMTab.tsx` | Static mode (displacement/speed/accel) + flying mode (zone timing) |
+| --- | --- |
+| `Telemetry.tsx` | Tab shell — reads context, renders active tab + persistent Biomechanics Guide footer link |
+| `metricCatalog.ts` | Central definitions, LaTeX formulas, norms, coaching cues, and doc anchor paths for every metric |
+| `MathText.tsx` | Offline KaTeX renderer (`MathFormula` + inline `$...$` `MathText`) for publication-grade equations inside tooltips |
+| `MetricHelp.tsx` | Accessible hover-card / toggletip (hover, focus, or click; `Esc` to dismiss) rendering KaTeX math and linking directly to `/biomechanics#<anchor>` |
+| `Sparkline.tsx` | Reusable SVG sparkline with playhead and click-to-seek |
+| `SectionHead.tsx` | Sticky section header with colored indicator dot and optional `MetricHelp` info icon |
+| `JointRow.tsx` | Joint angle, angular velocity, and angular acceleration readout with clickable sparkline and `MetricHelp` trigger |
+| `ContactsTab.tsx` | Sanity Check QA banner, L/R Symmetry & ASI grid, Sprint Mechanics summary, and grouped editable per-step table |
+| `CoMTab.tsx` | Static mode (displacement/speed/accel + Samozino/Morin Force-Velocity card) and Flying mode (zone timing + Velocity QA) |
 
 ## Tab Layout
 
 The panel is divided into four tabs:
 
 | Tab | Contents |
-|---|---|
-| **Steps** | Automated Sanity Check QA banner, L/R Symmetry & Asymmetry (ASI %), Sprint Mechanics summary (Scissor @ TD, Thigh ω @ TD, Front-side %, Shoulder ROM), and editable per-step table (GCT, Flight, Step, Stride, C.Len, F.Dist, Duty, RSI, Freq, CoM → Foot) |
-| **Lower** | Hip, knee, ankle joint angles + thigh and shin segment inclinations |
+| --- | --- |
+| **Steps** | Automated Sanity Check QA banner, L/R Symmetry & Asymmetry (ASI % for GCT, Flight, Step T, Swing, Stride T, Step L, C.Len), Sprint Mechanics summary (Scissor @ TD, signed Thigh ω @ TD, Front-side %, Shoulder ROM), and grouped editable per-step table (**Contact**, **Step Cycle: GCT + Flight = Step T**, **Leg Cycle: GCT + Swing = Stride T & Duty**, **Spatial & Force: Step L, Stride L, C.Len, F.Dist, Step V, RSI, TD Dist**) |
+| **Lower** | Hip, knee, ankle interior joint angles + direction-normalized thigh (`+` = front-side) and shin inclinations |
 | **Upper** | Shoulder, elbow, wrist (shown in `wholebody` mode when hand keypoints are present) + anatomical torso inclination |
-| **CoM** | Static start (displacement, speed, accel, optional Samozino/Morin Force-Velocity card) + Flying start (zone timing, Velocity QA integral check, instantaneous zone sparkline) |
+| **CoM** | Static start (displacement, speed, accel, optional Samozino/Morin Force-Velocity card with `F0`, `V0`, `Pmax`, and `S_fv`) + Flying start (zone timing, Velocity QA integral check, instantaneous zone sparkline) |
 
-## Sparklines
+## Interactive Metric Explanations
 
-Every metric is displayed as a sparkline — a small time-series chart. Sparklines are implemented as SVG paths computed from the `JointTimeSeries.angle` (or velocity, or accel) array.
+Every metric header, summary label, joint row, and CoM/F-V readout is wrapped in `MetricHelp`:
+- **Hover, focus, or click** any dotted-underlined metric label or info icon (`i`) to inspect its plain-English definition, symbolic formula, typical sprint range, and optimization takeaway.
+- Click **"Full guide in Biomechanics Docs ↗"** inside any card to jump directly to the matching section of [Biomechanics & Optimization](/biomechanics) (in the Electron desktop app, links open safely in the system browser via `shell.openExternal`).
 
-### Playhead
+## Sparklines & Joint Readouts
 
-A vertical line overlaid on each sparkline tracks the current video frame. When the video plays, the frame index in `VideoContext` updates and the playhead moves across all sparklines simultaneously. This allows the user to see what the metrics look like at any specific moment in the sprint.
+Each `JointRow` displays three real-time readouts at the current video frame alongside a downsampled interactive SVG sparkline:
+1. **Angle** (`°`) — Kalman+RTS smoothed & Savitzky-Golay filtered
+2. **Angular velocity** (`°/s`) — FPS-adaptive cubic Savitzky-Golay 1st derivative
+3. **Angular acceleration** (`°/s²`) — FPS-adaptive cubic Savitzky-Golay 2nd derivative
 
-### Left/Right comparison
-
-For bilateral joints (hip, knee, ankle, etc.), left and right series are drawn on the same sparkline using two different colours. This makes asymmetries immediately visible — a common indicator of injury risk or technique imbalance.
-
-### Velocity and acceleration
-
-Each joint section includes three sub-rows:
-1. **Angle** (degrees)
-2. **Velocity** (deg/s)
-3. **Acceleration** (deg/s²)
-
-These are computed by `buildSeries` via two passes of `derivative`. See [Math Reference — Numerical Derivative](/math#numerical-derivative-derivative).
+Clicking anywhere on a sparkline seeks the video directly to that frame. Left (green) and right (amber) joints are displayed in paired rows so bilateral differences are easy to compare. See [Math Reference — Signal Processing](/math#signal-processing-kalman-rts-savitzky-golay-buildseries).
 
 ## Ground Contact Events Table & Sanity Checks
 
 The Steps tab displays:
 
-- **Biomechanics Sanity Check Banner** — green (`All step metrics within sprint norms`) when clean, or an expandable amber/red summary listing every out-of-range metric, consecutive same-foot gap, `SL × SF ≈ v_CoM` divergence, or low-FPS quantization advisory. Individual flagged cells in the table are highlighted in amber/red with hover tooltips.
-- **Symmetry & Asymmetry (ASI %)** — Left vs. Right averages for GCT (excluding clip-edge truncated steps), flight time, step length, and contact length, with ASI > 10% highlighted in amber.
-- **Sprint Mechanics Summary** — Scissor angle at touchdown, stance thigh angular velocity at touchdown, front-side mechanics ratio, and shoulder ROM.
-- **Per-step detail table** — `#`, Foot, In/Out frames (inline-editable), GCT (`*` marks clip-edge truncated steps), Flight, Step, Stride, C.Len, F.Dist, Duty %, RSI, Freq, and signed `CoM → Foot` touchdown distance. Adding, editing, or deleting contacts immediately recomputes averages, ASI %, and sanity warnings.
+- **Biomechanics Sanity Check Banner** — green (`All step metrics within sprint norms`) when clean, or an expandable amber/red summary listing out-of-range `GCT`, `Flight`, `Swing`, `Duty`, `Step/Stride Length`, `Freq`, `Peak Speed`, consecutive same-foot gaps, `SL × SF ≈ v_CoM` divergence, or low-FPS quantization advisories. Flagged cells in the table highlight in amber/red with hover tooltips.
+- **Symmetry & Asymmetry (ASI %)** — Left vs. Right averages for `GCT` (excluding clip-edge truncated steps), `Flight`, `Step T`, `Swing`, `Stride T`, `Step L`, and `C.Len`, with ASI > 10% highlighted in amber.
+- **Sprint Mechanics Summary** — Scissor angle at touchdown, signed stance thigh retraction velocity (`+` = active backward paw-back), front-side mechanics ratio, and shoulder ROM.
+- **Grouped Per-Step Table** — Visually separates **Step Cycle (`GCT + Flight = Step T`)** from **Single-Leg Cycle (`GCT + Swing = Stride T`, formal stride `Duty`)** and **Spatial & Force (`Step L`, `Stride L`, `C.Len`, `F.Dist`, `Step V`, `RSI`, `TD Dist`)**. Inline-editing `In`/`Out` frames, adding manual contacts, or deleting contacts immediately recomputes averages, ASI %, and sanity warnings.
 
 ## Sprint Timing Modes
 
 ### Static start
 
-The user marks the frame where the athlete first moves from the blocks. Reaction time is measured from frame 0 to the marked start frame:
-
-$$t_{\text{reaction}} = \frac{f_{\text{start}}}{f_s}$$
+The user marks the first-movement frame (via the Flag button) and places a Start line marker. Optional **Reaction time** (`RT`, configurable in ms) is added to elapsed time from confirmed first movement: $t(f) = (f - f_{\text{start}}) / f_s + \text{RT}$.
 
 ### Flying start
 
-The user marks entry and exit frames for a predefined timing zone. Sprint time is:
-
-$$t_{\text{sprint}} = \frac{f_{\text{exit}} - f_{\text{entry}}}{f_s}$$
-
-The mode is toggled in `VideoContext` and the Telemetry panel shows the relevant controls for whichever mode is active.
+The user places Start (entry) and Finish (exit) markers. Sub-frame CoM crossing times yield fly time $t_{\text{fly}} = (f_{\text{exit}} - f_{\text{entry}}) / f_s$, average zone velocity $v_{\text{zone}} = D / t_{\text{fly}}$, an instantaneous velocity sparkline, and the displacement-integral QA check (`∫v dt err %`).
 
 ## Empty State
 
-When no video has been loaded or inference hasn't run yet, the panel reads `PoseContext.status` and displays a contextual message:
-
-| Status | Message |
-|---|---|
-| `idle` | Upload a video to begin |
-| `loading` | Inference in progress... |
-| `error` | Backend unavailable |
-| `ready` but no calibration | Calibrate to unlock distance metrics |
+When pose analysis is not ready or calibration is missing, the panel displays a contextual status message (`Enable pose analysis to compute metrics`, `Analysing video…`, `Pose error — check backend`, or `Calibrate to unlock telemetry`).

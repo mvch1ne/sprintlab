@@ -10,6 +10,9 @@ hero:
       text: Get Started
       link: /architecture
     - theme: alt
+      text: Biomechanics Guide
+      link: /biomechanics
+    - theme: alt
       text: Math Reference
       link: /math
     - theme: alt
@@ -35,6 +38,7 @@ It was built by an athlete and engineer from Ghana, West Africa, where biomechan
 
 ## How to read these docs
 
+- **[Biomechanics & Optimization](/biomechanics)** — complete sprint performance optimization framework explaining every metric, Step vs. Single-Leg Stride temporal decomposition (`GCT + Flight = Step T` and `GCT + Swing = Stride T`), Force-Velocity profiling, and a diagnostic decision matrix.
 - **[Architecture](/architecture)** — how the Electron shell, React frontend, FrameBuffer, and FastAPI/ONNX backend fit together.
 - **[Desktop App](/desktop_app)** — one-click launch, Electron architecture, packaging, and troubleshooting.
 - **[Math Reference](/math)** — full derivations for angles, Kalman+RTS, Savitzky-Golay, sloped-ground contact detection, smoothing splines, F-V profiling, and sanity checks.

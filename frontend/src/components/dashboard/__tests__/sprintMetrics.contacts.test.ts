@@ -98,7 +98,7 @@ describe('detectContacts', () => {
     expect(aligned[0].comDistance).toBe(0);
   });
 
-  it('recomputeStepMetrics computes alternating L/R step length, frequency, flight time, and startLineX', () => {
+  it('recomputeStepMetrics computes additive Step Cycle (GCT + Flight = Step T) and Single-Leg Stride Cycle (GCT + Swing = Stride T)', () => {
     const scaleOps = {
       h: (dx: number) => Math.abs(dx) / 100,
       hSigned: (dx: number) => dx / 100,
@@ -126,24 +126,65 @@ describe('detectContacts', () => {
       'right-20',
       'left-30',
     ]);
-    // Step 1 uses startLineX = 50 -> (150 - 50) / 100 = 1.0 m
-    expect(merged[0].stepLength).toBeCloseTo(1.0, 5);
-    expect(merged[0].strideLength).toBeNull();
-    expect(merged[0].flightTimeBefore).toBe(0);
+
+    // Step 0 (L@10 -> R@20): startLineDistance uses startLineX=50 -> (150 - 50)/100 = 1.0 m
+    expect(merged[0].startLineDistance).toBeCloseTo(1.0, 5);
+    expect(merged[0].stepLength).toBeCloseTo(2.0, 5);
+    expect(merged[0].flightTime).toBeGreaterThan(4.5 / FPS);
+    expect(merged[0].stepTime).not.toBeNull();
+    // Exact additive identity: GCT + Flight === Step T
+    expect(merged[0].contactTime + merged[0].flightTime!).toBeCloseTo(
+      merged[0].stepTime!,
+      6,
+    );
+    expect(merged[0].stepFrequency).toBeCloseTo(1 / merged[0].stepTime!, 5);
+    expect(merged[0].stepVelocity).toBeCloseTo(
+      merged[0].stepLength! / merged[0].stepTime!,
+      5,
+    );
+    expect(merged[0].stanceRatio).toBeCloseTo(
+      merged[0].contactTime / merged[0].stepTime!,
+      5,
+    );
+    expect(merged[0].rsiSprint).toBeCloseTo(
+      merged[0].flightTime! / merged[0].contactTime,
+      5,
+    );
     expect(merged[0].contactLength).toBeGreaterThan(0.9);
-    // Step 2 (right at f20, x=350) vs Step 1 (left lift f15, x=150)
+    expect(merged[0].flightDistance).toBeGreaterThan(1.0);
+
+    // Single-leg Stride Cycle for L@10 -> L@30: exact additive identity GCT + Swing === Stride T
+    expect(merged[0].swingTime).not.toBeNull();
+    expect(merged[0].strideTime).not.toBeNull();
+    expect(merged[0].contactTime + merged[0].swingTime!).toBeCloseTo(
+      merged[0].strideTime!,
+      6,
+    );
+    expect(merged[0].strideLength).toBeCloseTo(4.0, 5);
+    expect(merged[0].dutyFactor).toBeCloseTo(
+      merged[0].contactTime / merged[0].strideTime!,
+      5,
+    );
+    expect(merged[0].dutyFactor!).toBeGreaterThan(0.15);
+    expect(merged[0].dutyFactor!).toBeLessThan(0.35);
+
+    // Step 1 (R@20 -> L@30): valid step, no next right-foot stride
     expect(merged[1].stepLength).toBeCloseTo(2.0, 5);
-    expect(merged[1].stepFrequency).toBeCloseTo(FPS / 10, 1);
-    expect(merged[1].flightTimeBefore).toBeGreaterThan(4.5 / FPS);
-    expect(merged[1].dutyFactor).toBeGreaterThan(0.3);
-    expect(merged[1].dutyFactor).toBeLessThan(0.7);
-    expect(merged[1].rsiSprint).toBeGreaterThan(0.5);
-    expect(merged[1].flightDistance).toBeGreaterThan(1.0);
-    // Step 3 (left at f30, x=550) vs Step 2 (right lift f25, x=350) + Stride vs Step 1 (x=150)
-    expect(merged[2].stepLength).toBeCloseTo(2.0, 5);
-    expect(merged[2].strideLength).toBeCloseTo(4.0, 5);
-    expect(merged[2].stepFrequency).toBeCloseTo(FPS / 10, 1);
-    expect(merged[2].flightTimeBefore).toBeGreaterThan(4.5 / FPS);
+    expect(merged[1].flightTime).toBeGreaterThan(4.5 / FPS);
+    expect(merged[1].contactTime + merged[1].flightTime!).toBeCloseTo(
+      merged[1].stepTime!,
+      6,
+    );
+    expect(merged[1].swingTime).toBeNull();
+    expect(merged[1].strideTime).toBeNull();
+    expect(merged[1].strideLength).toBeNull();
+
+    // Step 2 (L@30): last contact in clip has no forward step or stride
+    expect(merged[2].flightTime).toBeNull();
+    expect(merged[2].stepTime).toBeNull();
+    expect(merged[2].stepLength).toBeNull();
+    expect(merged[2].swingTime).toBeNull();
+    expect(merged[2].strideTime).toBeNull();
   });
 });
 
@@ -192,29 +233,36 @@ describe('recomputeStepMetrics — missed steps & block double-support', () => {
     xy: (dx: number, dy: number) => Math.hypot(dx, dy) / 100,
   };
 
-  it('suppresses bogus stepLength/SF on consecutive same-foot contacts while keeping strideLength', () => {
+  it('suppresses bogus stepLength/SF on consecutive same-foot contacts while keeping single-leg stride metrics', () => {
     const raw = [
-      { id: 'l-10', foot: 'left' as const, contactFrame: 10, liftFrame: 15, contactTime: 0.16, flightTimeBefore: 0, contactSite: { x: 100, y: 180 }, comAtContact: { x: 80, y: 110 }, comDistance: 0.2, stepLength: null, stepFrequency: null },
-      { id: 'l-24', foot: 'left' as const, contactFrame: 24, liftFrame: 29, contactTime: 0.16, flightTimeBefore: 0.3, contactSite: { x: 500, y: 180 }, comAtContact: { x: 480, y: 110 }, comDistance: 0.2, stepLength: 4.0, stepFrequency: 2.1 },
+      { id: 'l-10', foot: 'left' as const, contactFrame: 10, liftFrame: 15, contactTime: 0.16, flightTime: null, flightTimeBefore: 0, stepTime: null, swingTime: null, strideTime: null, contactSite: { x: 100, y: 180 }, comAtContact: { x: 80, y: 110 }, comDistance: 0.2, stepLength: null, stepFrequency: null, stepVelocity: null, stanceRatio: null },
+      { id: 'l-24', foot: 'left' as const, contactFrame: 24, liftFrame: 29, contactTime: 0.16, flightTime: null, flightTimeBefore: 0.3, stepTime: null, swingTime: null, strideTime: null, contactSite: { x: 500, y: 180 }, comAtContact: { x: 480, y: 110 }, comDistance: 0.2, stepLength: 4.0, stepFrequency: 2.1, stepVelocity: null, stanceRatio: null },
     ];
     const out = recomputeStepMetrics(raw, 30, scaleOps);
     expect(out[1].missedContralateral).toBe(true);
-    expect(out[1].stepLength).toBeNull();
-    expect(out[1].stepFrequency).toBeNull();
-    expect(out[1].strideLength).toBeCloseTo(4.0, 2);
+    // Forward step metrics suppressed on row 0 because next contact is same foot
+    expect(out[0].stepLength).toBeNull();
+    expect(out[0].stepFrequency).toBeNull();
+    expect(out[0].flightTime).toBeNull();
+    // Single-leg stride metrics on row 0 remain valid (L@10 -> L@24)
+    expect(out[0].strideLength).toBeCloseTo(4.0, 2);
+    expect(out[0].swingTime).toBeCloseTo((24 - 15) / 30, 5);
+    expect(out[0].strideTime).toBeCloseTo((24 - 10) / 30, 5);
+    expect(out[0].dutyFactor).toBeCloseTo(5 / 14, 4);
   });
 
   it('suppresses bogus stepFrequency during initial block-start double support', () => {
     const raw = [
-      { id: 'l-0', foot: 'left' as const, contactFrame: 0, liftFrame: 4, contactTime: 0.13, flightTimeBefore: 0, contactSite: { x: 25, y: 180 }, comAtContact: { x: 75, y: 110 }, comDistance: -0.5, stepLength: null, stepFrequency: null },
-      { id: 'r-1', foot: 'right' as const, contactFrame: 1, liftFrame: 9, contactTime: 0.27, flightTimeBefore: 0, contactSite: { x: 67, y: 180 }, comAtContact: { x: 80, y: 110 }, comDistance: -0.13, stepLength: null, stepFrequency: null },
-      { id: 'l-10', foot: 'left' as const, contactFrame: 10, liftFrame: 17, contactTime: 0.23, flightTimeBefore: 0.03, contactSite: { x: 180, y: 180 }, comAtContact: { x: 175, y: 110 }, comDistance: 0.05, stepLength: null, stepFrequency: null },
+      { id: 'l-0', foot: 'left' as const, contactFrame: 0, liftFrame: 4, contactTime: 0.13, flightTime: null, flightTimeBefore: 0, stepTime: null, swingTime: null, strideTime: null, contactSite: { x: 25, y: 180 }, comAtContact: { x: 75, y: 110 }, comDistance: -0.5, stepLength: null, stepFrequency: null, stepVelocity: null, stanceRatio: null },
+      { id: 'r-1', foot: 'right' as const, contactFrame: 1, liftFrame: 9, contactTime: 0.27, flightTime: null, flightTimeBefore: 0, stepTime: null, swingTime: null, strideTime: null, contactSite: { x: 67, y: 180 }, comAtContact: { x: 80, y: 110 }, comDistance: -0.13, stepLength: null, stepFrequency: null, stepVelocity: null, stanceRatio: null },
+      { id: 'l-10', foot: 'left' as const, contactFrame: 10, liftFrame: 17, contactTime: 0.23, flightTime: null, flightTimeBefore: 0.03, stepTime: null, swingTime: null, strideTime: null, contactSite: { x: 180, y: 180 }, comAtContact: { x: 175, y: 110 }, comDistance: 0.05, stepLength: null, stepFrequency: null, stepVelocity: null, stanceRatio: null },
     ];
     const out = recomputeStepMetrics(raw, 30, scaleOps);
-    // Block-start R foot (frame 1 while L still on ground 0..4) must NOT produce 30 Hz
-    expect(out[1].stepFrequency).toBeNull();
-    expect(out[1].stepLength).toBeNull();
-    // Next true running step L@10 has normal step frequency (~3.33 Hz)
-    expect(out[2].stepFrequency).toBeCloseTo(30 / 9, 2);
+    // Block-start L@0 -> R@1 (overlapping stance) must NOT produce 30 Hz
+    expect(out[0].stepFrequency).toBeNull();
+    expect(out[0].stepLength).toBeNull();
+    // Next true running step R@1 -> L@10 has normal step frequency (~3.33 Hz)
+    expect(out[1].stepFrequency).toBeCloseTo(30 / 9, 2);
+    expect(out[1].contactTime + out[1].flightTime!).toBeCloseTo(out[1].stepTime!, 6);
   });
 });

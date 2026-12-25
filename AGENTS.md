@@ -38,7 +38,14 @@ Follow these rules whenever modifying the codebase:
 
 5. **Electron Security & Lifecycle**
    - Keep `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false` in `electron/main.js`.
-   - Keep path-traversal guards, COOP/COEP headers (`SharedArrayBuffer` for FFmpeg WASM), and Windows `taskkill /T /F` backend cleanup on `before-quit`.
+   - Keep path-traversal guards, COOP/COEP headers (`SharedArrayBuffer` for FFmpeg WASM), `shell.openExternal` allowlisting for `https?://` links, and Windows `taskkill /T /F` backend cleanup on `before-quit`.
+
+6. **Documentation Parity (Mandatory)**
+   - Keeping documentation strictly up to date is a **first-class, high-priority requirement** — never treat a feature, metric, API, architecture, or workflow change as complete until every affected doc is updated in the same task:
+     - **Root & component docs:** `README.md`, `backend/README.md`, `CONTRIBUTING.md`.
+     - **VitePress site (`docs/`):** `docs/index.md`, `docs/biomechanics.md`, `docs/math.md`, `docs/architecture.md`, `docs/desktop_app.md`, `docs/testing.md`, `docs/frontend/*`, `docs/backend/*`, and `docs/.vitepress/config.ts` whenever pages are added or restructured.
+     - **UI metric tooltips & anchors:** `frontend/src/components/dashboard/telemetry/metricCatalog.ts` — keep every `docPath` anchor synchronized with headings in `docs/biomechanics.md`.
+     - **Workspace skills:** `.agents/skills/*/SKILL.md` whenever domain invariants, pipelines, or verification steps change.
 
 ## Verification Commands
 

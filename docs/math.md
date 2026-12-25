@@ -162,8 +162,10 @@ $$\alpha = \text{atan2}\!\left(\frac{(x_2 - x_1)\,\text{ar}}{f_w},\ \frac{y_2 - 
 
 **Convention:**
 - $\alpha = 0°$ — segment points straight down (vertical)
-- $\alpha > 0°$ — segment leans right of vertical
-- $\alpha < 0°$ — segment leans left of vertical
+- $\alpha > 0°$ — segment leans right of vertical in screen space
+- $\alpha < 0°$ — segment leans left of vertical in screen space
+
+In `useSprintMetrics`, thigh angles are multiplied by the sprint forward sign $d = (\text{LTR} ? +1 : -1) \cdot (\text{flipH} ? -1 : +1)$ so that **positive always means front-side (ahead of vertical)** and **negative always means back-side (behind vertical)** regardless of running direction or horizontal flip.
 
 **Why this convention for the thigh?** The thigh angle from downward vertical is a standard biomechanics reference. During sprinting, the thigh cycles from behind the body (negative) to in front of it (positive), making the signed value directly interpretable as drive phase vs. recovery phase.
 
@@ -205,7 +207,10 @@ Keypoints with score $< 0.35$ are returned as `null`. Instead of forward-filling
 2. **Sloped Ground-Line Fit (`fitSlopedGroundLine`)** — Even a $0.5^\circ$ camera tilt shifts the track floor by 9–15 px across a wide frame and causes a flat $y_{\max}$ threshold to miss early contacts. SprintLab fits a shared track floor line $y_{\text{ground}}(x) = a + b\,x$ across low-velocity foot candidates from both feet using 8-iteration asymmetric-Huber IRLS (strongly downweighting airborne swing points), falling back to a flat floor when fewer than 3 distinct horizontal clusters exist.
 3. **Dual-Cue Stance Classification** — For each foot's composite lowest landmark (big toe, small toe, heel; ankle fallback), height above the sloped floor $h_i = y_{\text{ground}}(x_i) - y_i$ is combined with 2D foot pinning speed $v_{\text{foot},i}$ relative to local CoM speed $v_{\text{CoM},i}$ and resolution-independent leg scale (`bodyScalePx`). Brief dropouts $\le 35\,\text{ms}$ (`Math.round(0.035 * fps)`) are gap-filled.
 4. **Sub-Frame Crossing & Median Contact Site** — At every touchdown and liftoff transition, `findSubframeCrossing` fits a 4-point Catmull-Rom cubic spline to bisect the fractional crossing frame. Each contact's `contactSite` is the **median** $(x, y)$ across its stance frames (3–5× cleaner than a single touchdown frame). Contacts touching frame 0 or the last valid frame are marked `truncated: true` and excluded from GCT averages.
-5. **Alternating Step Metrics (`recomputeStepMetrics`)** — Initial block-start double support (`dt < 0.12 s` or overlapping start stance) and consecutive same-foot contacts (`missedContralateral: true`) suppress bogus step length / frequency values while preserving same-foot `strideLength`. Computes step length, stride length, contact length, flight distance, duty factor, $\text{RSI}_{\text{sprint}}$, scissor angle at touchdown, stance thigh angular velocity, and bilateral asymmetry indices (ASI %).
+5. **Dual Temporal & Spatial Step/Stride Decomposition (`recomputeStepMetrics`)** — Each row $i$ is causally aligned to push-off $i$ ($TD_i \to TO_i$):
+   - **Step Cycle ($TD_i \to TD_{i+1}$, contralateral):** Aerial flight $t_f(i) = \max(0, (TD_{i+1} - TO_i)/f_s)$, Step Time $T_{\text{step}}(i) = t_c(i) + t_f(i)$, Step Frequency $\text{SF} = 1 / T_{\text{step}}$, Step Length, Contact Length, Flight Distance, Step Velocity $L_{\text{step}} / T_{\text{step}}$, Step Stance Share $t_c / T_{\text{step}}$, and $\text{RSI}_{\text{sprint}} = t_f(i) / t_c(i)$ (suppressed when $t_f < 20\,\text{ms}$). Initial block-start double support (`dt < 0.12 s` or overlapping start stance) and consecutive same-foot contacts (`missedContralateral: true`) suppress bogus step metrics.
+   - **Single-Leg Stride Cycle ($TD_i \to \text{next same-foot } TD_j$, ipsilateral):** Swing Time $t_{\text{swing}}(i) = \max(0, (TD_j - TO_i)/f_s)$ (exact time *that leg* is off the ground), Stride Time $T_{\text{stride}}(i) = t_c(i) + t_{\text{swing}}(i)$, Stride Length, and formal gait **Duty Factor** $\text{DF} = t_c(i) / T_{\text{stride}}(i)$.
+   - Also computes scissor angle at touchdown, signed stance thigh retraction velocity ($+$ = active backward paw-back), front-side mechanics ratio, and bilateral asymmetry indices (ASI %). See [Biomechanics & Optimization](/biomechanics) for full coaching interpretation.
 
 ---
 
@@ -216,7 +221,9 @@ Every computed clip is validated against published sprint biomechanics norms (`M
 | Metric | Plausible Sprint Range | Flagged Cause |
 | --- | --- | --- |
 | Ground Contact Time (GCT) | $75\text{–}350\,\text{ms}$ | Clipped detection, merged frames, or wrong FPS |
-| Flight Time | $\le 220\,\text{ms}$ | Missed opposite-foot contact |
+| Aerial Flight Time (`Flight`) | $\le 220\,\text{ms}$ | Missed opposite-foot contact |
+| Single-Leg Swing Time (`Swing`) | $250\text{–}550\,\text{ms}$ | Split/false contact (low) or missed same-foot contact (high) |
+| Stride Duty Factor (`Duty`) | $14\text{–}45\%$ | Clipped contact or non-sprint gait |
 | Step Length | $0.50\text{–}2.85\,\text{m}$ | Calibration scale error or missed step |
 | Stride Length | $1.20\text{–}5.50\,\text{m}$ | Calibration scale error |
 | Step Frequency | $2.5\text{–}5.8\,\text{Hz}$ | Missed/split contact or wrong FPS |
@@ -249,7 +256,7 @@ Horizontal CoM velocity follows a 4-stage pipeline:
 3. **Reinsch natural cubic smoothing spline** (`smoothingSpline1D`) with discrepancy-principle smoothing ($\sum (g_i - y_i)^2 \approx N\sigma^2$) and exact analytic 1st and 2nd derivatives ($v(t)$ and signed $a(t)$).
 4. **Displacement integral check & constraint** (`validateVelocityCurve` / `applyDisplacementConstraint`) — in timed fly zones, verifies $\int v(t)\,\mathrm{d}t$ against calibrated zone distance $D$, applies the minimum-distortion uniform offset $v_{\text{corr}} = (D - \int v\,\mathrm{d}t) / T$ when error $\le 8\%$, and runs biomechanical plausibility guards ($0 \le v \le 13\,\text{m/s}$, $-9 \le a \le 7\,\text{m/s}^2$).
 
-In Static acceleration mode, an optional **Samozino/Morin Force-Velocity Profile** (`computeForceVelocityProfile`) estimates $F_0$, $V_0$, and $P_{\max}$ from per-step CoM acceleration and aerodynamic drag.
+In Static acceleration mode, an optional **Samozino/Morin Force-Velocity Profile** (`computeForceVelocityProfile`) estimates $F_0$, $V_0$, $P_{\max}$, and the F-V slope $S_{fv} = -F_0/V_0$ from per-step CoM acceleration and aerodynamic drag. See [Biomechanics & Optimization — Force-Velocity Profiling](/biomechanics#force-velocity-profiling).
 
 ---
 

@@ -1,6 +1,8 @@
 // ── Joint row ──────────────────────────────────────────────────────────────────
 import { useCallback, useMemo } from 'react';
 import { Sparkline } from './Sparkline';
+import { MetricHelp } from './MetricHelp';
+import type { MetricKey } from './metricCatalog';
 import { downsampleSeries, type JointTimeSeries } from '../sprintMath';
 
 export function JointRow({
@@ -8,12 +10,14 @@ export function JointRow({
   series,
   frame,
   color,
+  metricKey,
   onSeekToFrame,
 }: {
   label: string;
   series: JointTimeSeries;
   frame: number;
   color: string;
+  metricKey?: MetricKey;
   /** Optional — when provided, clicking the sparkline seeks the video. */
   onSeekToFrame?: (frame: number) => void;
 }) {
@@ -37,7 +41,13 @@ export function JointRow({
   return (
     <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800/60">
       <div className="flex items-center justify-between mb-1">
-        <span className="text-xs font-mono text-zinc-500">{label}</span>
+        <span className="text-xs font-mono text-zinc-500">
+          {metricKey ? (
+            <MetricHelp metric={metricKey}>{label}</MetricHelp>
+          ) : (
+            label
+          )}
+        </span>
         <div className="flex gap-2 items-baseline">
           <span
             className="text-xs font-mono tabular-nums font-medium"

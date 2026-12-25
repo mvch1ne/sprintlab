@@ -155,6 +155,18 @@
   background-color: theme(--color-zinc-500);
 }
 
+/* Keep KaTeX fraction/radical rules crisp under Tailwind's base border-color reset */
+.katex .frac-line,
+.katex .overline-line,
+.katex .underline-line,
+.katex .hline {
+  border-color: currentColor;
+}
+
+.katex-display {
+  margin: 0 !important;
+}
+
 @keyframes blink {
   0%,
   100% {
